@@ -106,3 +106,7 @@ python "<plugin_root>/scripts/ledger_tool.py" pause  --target "<active_ledger_pa
 python "<plugin_root>/scripts/ledger_tool.py" resume --target "<active_ledger_path>"
 python "<plugin_root>/scripts/ledger_tool.py" status --artifact-dir "<artifact_dir>" --workspace "<workspace_root>" --conversation-id "<conversation_id>"
 ```
+
+In a multi-folder project the exact folder set has a separate memory store. Use the injected workspace_memories_dir and session ledger. Never pick a single root's ledger, import its cards, or use a single-root CLI command as a substitute. When the folder list changes, start a fresh conversation. A local-only folder disables shared recall for the entire group.
+
+Recognize only explicit, lasting preferences. A supported compound such as `以后用简体中文回答，回答简洁，先给结论` saves separate language, length and order cards. `From now on, reply in English and keep answers concise` and `记住：先跑单元测试再提交` are also supported. Check the actual saved receipt before claiming persistence. If a compound is ambiguous, do not silently retain a subset. Respect opt-outs. After a milestone, check for an active, matching workspace card even if the session ledger was updated. Never copy conversation history or restricted material.

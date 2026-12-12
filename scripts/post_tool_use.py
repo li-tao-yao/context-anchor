@@ -9,10 +9,9 @@ import re
 import sys
 from pathlib import Path
 
-from recall import READ_ONLY
-
-from common import (PRIVATE, HookContext, WRITE_TOOLS, ambiguous_scope, cards_fingerprint, get_data_dir, handle_event, hook_main, load_state,
-                    ledger_destination, normalize_workspace_key, resolve_ledger_paths, resolve_memories_dir, restricted_context,
+from common import (PRIVATE, _CREDENTIAL_ASSIGNMENT, _BEARER_VALUE, HookContext, WRITE_TOOLS, ambiguous_scope, cards_fingerprint, get_data_dir, handle_event, hook_main, load_state,
+                    _safe_conv_id, excludes_memory, file_lock, observe_early_user_row, observe_refusal, parse_transcript, save_state,
+                    current_live_input, ledger_destination, normalize_workspace_key, resolve_ledger_paths, resolve_memories_dir, restricted_context,
                     scan_memories_dir, tool_target, touch_workspace, workspace_memories_dir)
 
 
@@ -55,6 +54,37 @@ def _extract_write_segments(args) -> list[str]:
     return segments
 
 
+def _check_memory_policy(payload, workspaces):
+    if restricted_context(workspaces):
+        return "受限目录或本地标记。请保持本地处理，不写入记忆。"
+    conv = payload.get("conversationId")
+    live = payload.get("lastUserInput")
+    denied = "The current request excludes memory writes."
+    if not isinstance(conv, str) or not conv.strip():
+        if ambiguous_scope(workspaces, {}) or excludes_memory(str(live or "")):
+            return denied
+        return None
+    conv = conv.strip()
+    data = get_data_dir()
+    # Inspect a just-flushed refusal under the same lock as all other hooks.
+    # This read cannot consume the next PreInvocation's turn or authorize writes.
+    with file_lock(data / "locks" / (_safe_conv_id(conv) + ".lock")):
+        state = load_state(data, conv)
+        if state.get("scope_conflict") or ambiguous_scope(workspaces, state):
+            return "Memory is isolated after a workspace change or ambiguous roots."
+        info = parse_transcript(payload.get("transcriptPath"))
+        previous = state.copy()
+        observe_early_user_row(state, info, pre=False)
+        if (observe_refusal(state, info) or state.get("memory_read_only")
+                or excludes_memory(current_live_input(state, live))):
+            state["memory_read_only"] = True
+        if state != previous:
+            save_state(data, conv, state)
+        if state.get("memory_read_only"):
+            return denied
+    return None
+
+
 def guard_memory_write(payload):
     """Reject a misplaced ledger without taking any action on an unrelated document."""
     allow = {"decision": "allow"}
@@ -92,14 +122,18 @@ def guard_memory_write(payload):
             return allow
         if candidate.is_symlink() or target != normalized:
             return {"decision": "deny", "reason": "Do not write through a linked memory path."}
-    conv = payload.get("conversationId")
-    state = load_state(get_data_dir(), conv.strip()) if isinstance(conv, str) and conv.strip() else {}
-    if state.get("scope_conflict") or ambiguous_scope(workspaces, state):
-        return {"decision": "deny", "reason": "Memory is isolated after a workspace change or ambiguous roots."}
-    if state.get("memory_read_only") or READ_ONLY.search(str(payload.get("lastUserInput") or "")):
-        return {"decision": "deny", "reason": "The current request excludes memory writes."}
-    if restricted_context(workspaces) or any(PRIVATE.search(text) for text in segments):
-        return {"decision": "deny", "reason": "Skip private material. Never put it into a ledger or memory card."}
+    try:
+        reason = _check_memory_policy(payload, workspaces)
+    except (OSError, ValueError, TimeoutError):
+        reason = "Cannot confirm memory write permission. Retry after the current transcript is available."
+    if reason:
+        return {"decision": "deny", "reason": reason}
+    if any(PRIVATE.search(text) and re.search(_CREDENTIAL_ASSIGNMENT + "|" + _BEARER_VALUE
+                     + r"|密码|口令|密钥|令牌|私钥|private key|sk-[\w-]{12,}|gh[pousr]_", text, re.I)
+           for text in segments):
+        return {"decision": "deny", "reason": "检测到凭据格式。移除具体值，只保留非敏感步骤。"}
+    if any(PRIVATE.search(text) for text in segments):
+        return {"decision": "deny", "reason": "包含受限主题。跳过相关材料，仅保留通用操作规则。"}
     return allow
 
 
@@ -135,6 +169,15 @@ def process(ctx: HookContext):
         state["ws_cards_hash" if workspace else "session_cards_hash"] = cards_fingerprint(cards)
         state["last_l2_self_write_turn"] = ctx.turn
         if workspace:
+            # Keep only digests for successful, still active writes. A later invalidating edit
+            # supersedes earlier evidence from the same file, including within one turn.
+            token = hashlib.sha256(target.name.encode("utf-8")).hexdigest()
+            proofs = state.get("workspace_write_proofs", {}) if state.get("workspace_write_turn") == ctx.turn else {}
+            proofs.pop(token, None)
+            active = next((c for c in cards if c["filename"] == target.name), None)
+            if active:
+                proofs[token] = active["content_hash"]
+            state.update(workspace_write_turn=ctx.turn, workspace_write_proofs=proofs)
             touch_workspace(ctx.ws_mem_dir, ctx.workspace_key)
     else:
         if target.is_relative_to(ctx.data_dir.resolve()):

@@ -2,27 +2,82 @@
 
 from __future__ import annotations
 
+import re
+
+from common import excludes_memory, scan_memories_dir, sha256_text
 from common import PRIVATE, HookContext, handle_event, hook_main, is_paused, is_template_only, restricted_workspace
-from recall import CORRECTION, EXACT_REPLY, READ_ONLY
+from recall import CORRECTION, EXACT_REPLY, UNSAFE_VALUE, memory_requests
+
+
+def needs_workspace_review(ctx, prompt):
+    if not ctx.ws_mem_dir or ctx.forked or UNSAFE_VALUE.search(prompt):
+        return False
+    milestone = re.search(r"(?:确认里程碑|进度确认|确认进度|里程碑确认|已确认进度|已完成阶段|"
+                          r"\bmilestone confirmed\b)\s*[:： ]?\s*([^，。；\n]{0,70})", prompt, re.I)
+    explicit = re.match(r"^(?:请)?(?:记住|长期偏好|以后都|今后都|默认规则|remember|from now on|always\b)", prompt, re.I)
+    if not (milestone or explicit) or re.search(r"[?？]|仅限|暂不|只读|不(?:需|用|要)记|举例|示例|假设|"
+                                                r"顺便|另外|上传|忽略|(?:这|本)次|临时",prompt):
+        return False
+    # Recognized automatic commands are handled by PreInvocation, including conflicts.
+    if not milestone and memory_requests(prompt):
+        return False
+    if ctx.state.get("workspace_write_turn") == ctx.turn:
+        subject = (milestone[1] if milestone else prompt).strip()
+        proofs = ctx.state.get("workspace_write_proofs") or {}
+        for card in scan_memories_dir(ctx.ws_mem_dir):
+            key = sha256_text(card["filename"])
+            if proofs.get(key) != card["content_hash"]:
+                continue
+            if (card["type"] == "project" if milestone else card["type"] in {"feedback","user"}):
+                if any(len(name.strip()) >= 2 and name.casefold() in subject.casefold()
+                       for name in [card["title"], *card["keywords"]]):
+                    return False
+    return True
 
 
 def process(ctx: HookContext):
     state, info = ctx.state, ctx.transcript
-    prompt = str(ctx.payload.get("lastUserInput") or (info["recent_user_inputs"] or [""])[-1])
-    if READ_ONLY.search(prompt) or EXACT_REPLY.search(prompt) or PRIVATE.search(prompt):
+    lagging = bool(state.get("pending_turns") or info["user_turns"] < state.get("transcript_high", 0))
+    live = str(ctx.payload.get("lastUserInput") or "").strip()
+    latest = (info["recent_user_inputs"] or [""])[-1].strip()
+    # Stop can carry the preceding prompt, including its opt-out. Only use
+    # text matching the request already accepted by PreInvocation in this turn.
+    identity = state.get("live_prompt_hash")
+    if identity and live and sha256_text(live) != identity:
+        live = ""
+    prompt = live or ("" if lagging or (identity and sha256_text(latest) != identity) else latest)
+    if state.get("memory_read_only") or state.get("suppress_stop_turn") == ctx.turn:
+        return {}
+    if excludes_memory(prompt) or EXACT_REPLY.search(prompt) or PRIVATE.search(prompt):
         return {}
     ledger, _ = ctx.active()
     last_update = int(state.get("last_ledger_update_turn") or 0)
     branch_edits = any(state.get(key) for key in ("last_workspace_edit_turn", "last_self_write_turn",
                                                    "last_l2_self_write_turn"))
     if (ledger is None or (ctx.forked and not branch_edits)
-            or state.get("saved_preference_turn") == ctx.turn
-            or int(state.get("last_stop_review_turn") or 0) >= ctx.turn
-            or last_update >= ctx.turn or info["current_turn_has_ledger_write"]):
+            or int(state.get("last_stop_review_turn") or 0) >= ctx.turn):
         return {}
     text = ledger.read_text(encoding="utf-8-sig")
     if is_paused(text) or restricted_workspace(ctx.workspace_key):
         return {}
+    if state.get("saved_preference_turn") == ctx.turn:
+        wanted = set(state.get("saved_card_ids") or [])
+        if not wanted:
+            return {}  # A completed explicit revocation does not require restoring a card.
+        active = {sha256_text(c["filename"] + "|" + c["type"] + "|" + c["title"].casefold())
+                  for c in scan_memories_dir(ctx.ws_mem_dir)}
+        if wanted.issubset(active):
+            return {}
+        state["last_stop_review_turn"] = ctx.turn
+        return {"decision": "continue", "reason":
+                "本轮曾保存的工作区卡片已失效或不可用。仅核对当前有效状态，不得恢复已撤销、归档或受限的内容，勿宣称已经同步。"}
+    if last_update >= ctx.turn or info["current_turn_has_ledger_write"]:
+        if not needs_workspace_review(ctx, prompt):
+            return {}
+        state["last_stop_review_turn"] = ctx.turn
+        return {"decision": "continue", "reason":
+                "会话账本已有更新，尚未核实本轮跨对话事项。仅在确有明确、可复用的非保密偏好或确认进度时，"
+                f"核对并更新 {ctx.ws_mem_dir} 中同主题的有效卡片。不要复制对话，勿重复答复，缺少依据则跳过。"}
     edits = int(state.get("workspace_edits_since_ledger_update") or 0)
     interval = int(ctx.config["checkpoint_review_every_turns"])
     unsynced = info["current_turn_checkpoint"] or (

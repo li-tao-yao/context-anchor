@@ -120,10 +120,115 @@ _CREDENTIAL_ASSIGNMENT = (r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=
 RESTRICTED_PATH = re.compile(_PRIVATE_MARKERS + r"|password|passwd|cookie|token\s*[:=]|api[_ -]?key", re.I)
 PRIVATE = re.compile(_PRIVATE_MARKERS + "|" + _CREDENTIAL_ASSIGNMENT, re.I)
 
+READ_ONLY = re.compile(r"(?:不要|别|无需|禁止|不准|不允许|不用)(?:再|先|去)?(?:写入?|修改|新建|创建|更新)(?:任何)?(?:文件|账本|记忆)"
+                       r"|(?:不要|别|不用|无需|禁止|不准|不允许|不能|不得|请勿|不可|不许|不必|不需要|不想)"
+                       r"[^。！？；\r\n]{0,24}?(?:记住|记忆|记录|记下|记到|记进|记入|保存|存储|存入|存到|存进|持久化|留存|写进账本)"
+                       r"|不(?:要|再|用|必)?(?:写入|存到|保存|记录|记下|存入|持久化|留存|记入)(?:到|入|进)?(?:长期|记忆|工作区|会话|档案|账本|[，。！？；,.!]|$)"
+                       r"|(?:只|仅)(?:在|限|限于|用于)?(?:当前|这次|本次|本轮|这个|此次)(?:聊天|对话|会话|任务)"
+                       r"|(?:仅|只)(?:限于?|在|对|用于?)?(?:本轮|这轮|本回合|这回|这一轮|本次|这次|此次|这一条|本条|当前轮)"
+                       r"|\b(?:(?:just|only) (?:for )?this (?:turn|time|once)|this time only|for this (?:turn|session) only)\b"
+                       r"|仅做只读|只读(?:检查|分析|审查)"
+                       r"|\b(?:do not|don['’]t|never) (?:remember|save|store|retain|persist|memorize|"
+                       r"(?:write|change|create|edit) (?:any )?files)\b|\b(?:this (?:chat|session|turn) only)\b", re.I)
+
+
+def intent_text(text: str) -> str:
+    """Normalize separators for classification only. Store the user's original value."""
+    text = re.sub(r"[\s\u200b-\u200d\u2060\ufeff]+", " ", text).strip()
+    return re.sub(r"(?<=[\u3400-\u9fff]) | (?=[\u3400-\u9fff])", "", text)
+
+
+def excludes_memory(text: str) -> bool:
+    return bool(READ_ONLY.search(text) or READ_ONLY.search(intent_text(text)))
+
+
+def observe_early_user_row(state: dict, info: dict, *, pre: bool) -> None:
+    """Retain the latest unhandled user position and first sighting, never the text.
+
+    A guard, tool or stop callback can see a new user row first. An older
+    view cannot advance its policy, consume its receipt, or restart its clock.
+    """
+    users = info.get("requests") or []
+    previous = state.get("early_user_row")
+    explicit = bool(users and info.get("last_user_explicit", True))
+    idx, value = users[-1] if users else (None, "")
+    step = idx if type(idx) is int and idx >= 0 else None
+    pos = [len(users), step, sha256_text(value.strip())]
+    if previous:
+        if step is not None and previous[1] is not None:
+            delta = step - previous[1]
+        else:
+            delta = len(users) - previous[0]
+        if not explicit or delta < 0:
+            info["behind_observation"] = True
+            state["memory_read_only"] = True
+            return
+        if delta == 0:
+            info["observed_ns"] = previous[3]
+            info["unhandled_primary"] = previous[4] and pos[2] == previous[2]
+            return
+    if pre or not explicit:
+        return
+    high = int(state.get("transcript_high") or 0)
+    if "seen_user_steps" in state and step is not None:
+        if step <= max(state["seen_user_steps"], default=-1):
+            return
+        if (state.get("request_confirmed") and step == state.get("request_step")
+                and pos[2] == state.get("live_prompt_hash")):
+            return
+    elif (len(users) <= high or (state.get("pending_turns") and pos[2] == state.get("live_prompt_hash"))):
+        return
+    eligible = high > 0 and len(users) == high + 1 and not state.get("pending_turns")
+    state["early_user_row"] = [*pos, info.get("received_ns") or time.time_ns(), bool(eligible)]
+
+
+def observe_refusal(state: dict, info: dict, *, pre=False) -> bool:
+    """Keep consent independent of whichever hook happens to advance the turn counter."""
+    users = info.get("requests") or []
+    index, text = users[-1] if users else (None, "")
+    index = index if type(index) is int and index >= 0 else None
+    indexed = "seen_user_steps" in state
+    slot = state.get("request_step")
+    barrier = state.get("refusal_cursor")
+
+    # A guard may see the refusal before normal event processing, followed by
+    # a shorter transcript. Only a later, accepted primary can lift it.
+    if barrier and pre and info.get("input_ready"):
+        if indexed and barrier[1] is not None:
+            later = slot is not None and slot > barrier[1]
+        else:
+            later = (len(users) > barrier[0] and not info.get("legacy_cold_history")
+                     and not info.get("legacy_secondary"))
+        if later:
+            state.pop("refusal_cursor")
+            barrier = None
+
+    if users and info.get("last_user_explicit", True) and excludes_memory(text):
+        if indexed and index is not None:
+            known = max(state.get("seen_user_steps", ()), default=-1)
+            current = (index >= known and (slot is None or index >= slot)
+                       and (not barrier or barrier[1] is None or index >= barrier[1]))
+        else:
+            known = int(state.get("transcript_high") or 0) + int(state.get("pending_turns") or 0)
+            current = len(users) >= max(known, barrier[0] if barrier else 0)
+        if current:
+            barrier = state["refusal_cursor"] = [len(users), index]
+            state["legacy_mid_turn"] = False
+            held = state.get("suspended_policy")
+            if held and held[0] == index:
+                state["suspended_policy"] = [index, True]
+    if not barrier:
+        return False
+    state["memory_read_only"] = True
+    info["refused"] = True
+    return True
+
 
 def restricted_workspace(workspace_key: str) -> bool:
     if workspace_key == "__no_workspace__":
         return False
+    if workspace_key.startswith("__workspace_set__-"):
+        return False  # Individual roots are checked in restricted_context before constructing the key.
     root = Path(workspace_key).expanduser().absolute()
     # A directory junction must not hide a local-only ancestor.
     return any(RESTRICTED_PATH.search(str(base)) or any(
@@ -173,21 +278,30 @@ def load_config(plugin_root: Path | None = None, data_dir: Path | None = None) -
     return cfg
 
 
+def _workspace_roots(workspace_paths: Any) -> list[str]:
+    if not isinstance(workspace_paths, list):
+        return []
+    return sorted({os.path.normcase(os.path.abspath(os.path.expanduser(item.strip()))).replace("\\", "/")
+                   for item in workspace_paths if isinstance(item, str) and item.strip()})
+
+
 def normalize_workspace_key(workspace_paths: Any) -> str:
-    if isinstance(workspace_paths, list):
-        for item in workspace_paths:
-            if isinstance(item, str) and item.strip():
-                return os.path.normcase(os.path.abspath(os.path.expanduser(item.strip()))).replace("\\", "/")
-    return "__no_workspace__"
+    roots = _workspace_roots(workspace_paths)
+    if len(roots) > 1:
+        # A folder set owns its own store. Never select an arbitrary first root.
+        return "__workspace_set__-" + sha256_text(json.dumps(roots))
+    return roots[0] if roots else "__no_workspace__"
 
 
 def ambiguous_scope(paths, state: dict) -> bool:
-    """A single transcript cannot be divided safely between different projects."""
+    """An established conversation may not cross scopes, even when adding one folder."""
     key = normalize_workspace_key(paths)
     if state.get("local_only_notice") or state.get("workspace_key", key) != key:
         return True
-    return isinstance(paths, list) and any(
-        normalize_workspace_key([item]) != key for item in paths if isinstance(item, str) and item.strip())
+    if not key.startswith("__workspace_set__-"):
+        return False
+    return any(not isinstance(item, str) or not item.strip() or not Path(item.strip()).is_absolute()
+               or not Path(item.strip()).is_dir() for item in paths)
 
 
 def sha256_text(text: str) -> str:
@@ -618,9 +732,9 @@ def recall_context(prompt: str, transcript: dict[str, Any], ledger_core: str) ->
     recent = [s for s in recent if not PRIVATE.search(s)]
     if re.search(cues, prompt, re.I):
         # Repeated short confirmations should not displace the last meaningful topic.
-        for _, text in reversed(transcript.get("requests", [])[:-1]):
-            if not text or PRIVATE.search(text) or re.fullmatch(
-                    r"(?:继续|继续吧|接着|下一步|行|好|好的|可以|确认|就按这个|continue|next|ok|yes)[。！.!]?", text, re.I):
+        for _, text in reversed(transcript.get("requests", [])):
+            if not text or text.strip() == prompt.strip() or PRIVATE.search(text) or re.fullmatch(
+                    r"(?:继续|继续吧|接着|下一步|行|好|好的|可以|确认|收到|明白了?|嗯|就按这个|continue|next|ok|yes|got it)[。！.!]?", text, re.I):
                 continue
             if text not in recent:
                 recent.insert(0, text)
@@ -877,6 +991,9 @@ def parse_transcript(transcript_path: str | Path | None, active_ledger: str | Pa
                 kind == "USER_INPUT" and step.get("source") in (None, "USER_EXPLICIT", "USER")
                 and step.get("status") in (None, "DONE") and not step.get("error"))
             if kind == "USER_INPUT":
+                # Keep this separate from ends_with_user_request. A tool or
+                # checkpoint may already follow a known outstanding user step.
+                result["last_user_explicit"] = result["ends_with_user_request"]
                 batches.clear()
                 receipts.clear()
                 result["user_turns"] += 1
@@ -923,8 +1040,7 @@ def detect_fork(transcript_info: dict[str, Any], initial_num_steps: int = 0) -> 
 
     if isinstance(first_idx, int) and first_idx >= 2:
         return True
-    if total_lines == 0 and init_steps >= 3:
-        return True
+    # An empty or late transcript is also possible in an ordinary chat. Wait for real branch evidence.
     if init_steps > 0 and total_lines > 0 and (init_steps - total_lines) >= 3 and (first_idx or 0) > 0:
         return True
     return False
@@ -1166,7 +1282,7 @@ def copy_ledger_on_fork(src_ledger: Path, dst_ledger: Path, parent_id: str) -> s
 
 def resolve_ledger_paths(artifact_dir: str | Path | None, workspace_paths: Any) -> dict[str, Path | None]:
     project_ledger: Path | None = None
-    if isinstance(workspace_paths, list):
+    if isinstance(workspace_paths, list) and len(_workspace_roots(workspace_paths)) == 1:
         for item in workspace_paths:
             if isinstance(item, str) and item.strip():
                 project_ledger = Path(item.strip()).expanduser().absolute() / ".agents" / "context-anchor" / "memory_ledger.md"
@@ -1233,7 +1349,262 @@ class HookContext:
         return None, "inactive"
 
 
+def _indexed_turn(state: dict, info: dict, payload: dict, pre: bool, steps: int) -> int:
+    """Count the union of observed USER_INPUT steps and announced, unflushed requests.
+
+    A row arriving late is evidence about its own step. It cannot consume a
+    newer request, even when several requests are missing or have identical text.
+    Receipt markers use user ordinals, so move them with their original step.
+    """
+    rows = {i: text.strip() for i, text in info["requests"]}
+    last = max(rows, default=-1)
+    latest = rows.get(last, "")
+    live = str(payload.get("lastUserInput") or "").strip()
+    inv = int(payload.get("invocationNum") or 0)
+    visible = set(rows)
+    seen = set(state.get("seen_user_steps", ()))
+    pending = set(state.get("pending_user_steps", ()))
+    unidentified = set(state.get("unidentified_steps", ())) - visible
+    slot = state.get("request_step")
+    settled = bool(state.get("request_confirmed"))
+    # When upgrading an existing conversation, preserve the old lower bound.
+    if "seen_user_steps" not in state:
+        floor = int(state.get("fallback_turns") or 0)
+        seen.update(sorted(visible)[:int(state.get("transcript_high") or floor)])
+        if state.get("live_step") and state.get("live_prompt_hash"):
+            slot = state["live_step"] - 1
+            settled = True
+            if slot not in seen:
+                pending.add(slot)
+        state["unindexed_count"] = max(0, floor - len(seen | pending))
+    offset = state.get("unindexed_count", 0)
+    before = sorted(seen | pending)
+    frontier = max(state.get("last_observed_step", -1), info["max_step_index"])
+    state["last_observed_step"] = frontier
+    known = set(state.get("request_fingerprints", ()))
+    if state.get("live_prompt_hash"):
+        known.add(state["live_prompt_hash"])
+    known.update(sha256_text(rows[i]) for i in visible - seen)
+    seen.update(visible)
+    pending.difference_update(seen)
+    explicit = info.get("last_user_explicit", info["ends_with_user_request"])
+    # Only a primary callback announces a live step. Extra model/tool
+    # invocations can increase initialNumSteps without a new user message.
+    target = steps - 1
+    if last >= 0 and last <= target <= info["max_step_index"]:
+        target = last
+    # A fork can include parent-only positions in the host counter. Its
+    # explicitly logged user steps take precedence over that offset.
+    branch = (info["first_step_index"] or 0) >= 2
+    if branch and last >= 0:
+        target = last
+    # A later invocation can report a step count beyond the last flushed
+    # event. The gap might contain a user instruction or just tool activity.
+    # Never settle a predecessor while the current step is still unknown.
+    horizon = state.get("awaiting_through", -1)
+    recovering = horizon >= 0
+    # Anchor each not-yet-visible interval to the first notification of its
+    # existence. The user row, or even its position, can arrive much later.
+    ranges = state.get("unseen_ranges", [])
+    received = info.get("received_ns") or time.time_ns()
+    if (pre and not branch and inv > 0 and target > info["max_step_index"]
+            and (slot is None or target > slot)):
+        if not ranges or target > ranges[-1][0]:
+            ranges.append([target, received])
+        horizon = max(horizon, target)
+    held = horizon > info["max_step_index"]
+    if held:
+        state["awaiting_through"] = horizon
+        state["unseen_ranges"] = ranges
+    elif pre:
+        state.pop("awaiting_through", None)
+        state.pop("unseen_ranges", None)
+    current_row = explicit and last == target and last >= 0
+    announce = pre and steps > 0 and (inv == 0 or (not held and slot is None and last >= 0) or
+                                     (current_row and (inv == 1 or slot is not None)))
+    advanced = bool(announce and (slot is None or target > slot))
+    if advanced:
+        if slot is not None and slot not in seen:
+            # Even an unresolved blank callback was a separate request once
+            # the host announced the next one. Never grant it write access.
+            pending.add(slot)
+            if not settled:
+                unidentified.add(slot)
+        slot, settled = target, False
+        state["request_started_ns"] = next((start for end, start in ranges if end >= slot), received)
+
+    # A primary, distinct live input is usable before a flush. When an
+    # authoritative user row finally arrives it controls the policy, even
+    # if the host had reported a different live string for that step.
+    if (pre and not held and explicit and slot == last and settled
+            and state.get("live_receipt_pending") == slot):
+        if sha256_text(latest) != state.get("live_prompt_hash"):
+            settled = False
+            info["corrected_receipt"] = True
+        state.pop("live_receipt_pending", None)
+
+    ready = fresh = False
+    if advanced and held and live and slot not in seen:
+        # Count the new request even when the missing tail prevents a write.
+        pending.add(slot)
+        fresh = True
+    if pre and not held and slot is not None and not settled and target >= slot:
+        current = slot == last and explicit
+        completed = current and (recovering or not advanced or bool(before)
+                                 or (inv <= 1 and (live or info["ends_with_user_request"])))
+        distinct = bool(live and sha256_text(live) not in known)
+        primary = inv == 0 and target == slot and live and last < slot
+        # A repeated live phrase identifies a slot but is not permission to
+        # save it. Only a confirmed current row can disambiguate a repetition.
+        if primary and (advanced or distinct):
+            fresh = slot not in pending
+            pending.add(slot)
+        # Even a never-before-seen sentence can belong to an unresolved prior
+        # step. Count both slots, but defer mutation until authorship is clear.
+        # Once a step has arrived blank, a later live value can be an
+        # unseen earlier sentence. It cannot grant writes without its row.
+        # A gap *before* this input can hide the very sentence being replayed.
+        # An unflushed but already accepted prior slot counts as a known position.
+        adjacent = max(frontier, before[-1] if before else -1) >= slot - 1
+        immediate = primary and advanced and adjacent and distinct and not unidentified and not recovering
+        if completed or immediate:
+            text = live if branch and live and inv == 0 else (latest if completed else live)
+            if text:
+                identity = sha256_text(text)
+                state.update(live_prompt_hash=identity, live_step=slot + 1)
+                if completed:
+                    state.pop("live_receipt_pending", None)
+                else:
+                    state["live_receipt_pending"] = slot
+                known.add(identity)
+                info["confirmed_prompt"] = text
+                ready = settled = True
+                fresh = fresh or (slot not in before and slot in seen)
+
+    after = sorted(seen | pending)
+    if before and before != after[:len(before)]:
+        positions = {index: ordinal for ordinal, index in enumerate(after, 1)}
+        base = offset + int(state.get("inherited_base_turns") or 0)
+        for name, value in state.items():
+            if name.endswith("_turn") and type(value) is int and 0 < value - base <= len(before):
+                state[name] = base + positions[before[value - base - 1]]
+    turn = offset + len(after)
+    state.update(seen_user_steps=sorted(seen), pending_user_steps=sorted(pending),
+                 unidentified_steps=sorted(unidentified),
+                 request_step=slot, request_confirmed=settled, request_fingerprints=sorted(known),
+                 fallback_turns=turn, pending_turns=len(pending), transcript_high=len(seen))
+    waiting = held or (slot is not None and not settled)
+    # Waiting is a temporary suspension. Keep the actual user policy bound to
+    # its own step so repeated holds cannot turn a writable request read-only
+    # (or undo an explicit opt-out) after the checkpoint finally arrives.
+    if ready:
+        state.pop("suspended_policy", None)
+    elif waiting:
+        state.setdefault("suspended_policy", [slot, bool(state.get("memory_read_only"))])
+        state["memory_read_only"] = True
+    elif "suspended_policy" in state and settled and last == slot and explicit:
+        previous_slot, read_only = state["suspended_policy"]
+        if previous_slot == slot and sha256_text(latest) == state.get("live_prompt_hash"):
+            state.pop("suspended_policy")
+            state["memory_read_only"] = read_only
+    if (not waiting and settled and explicit and last == slot
+            and sha256_text(latest) == state.get("live_prompt_hash")):
+        info["confirmed_prompt"] = latest
+    info.update(fresh_input=fresh, input_ready=ready, awaiting_request=waiting)
+    if pending or (seen and last < max(seen)):
+        _discard_stale_activity(info)
+    return max(1, turn)
+
+
+def current_live_input(state, value):
+    """Drop a proven prior input only when the active request has its own receipt."""
+    text = str(value or "").strip()
+    if not text or not state.get("request_confirmed") or state.get("suspended_policy"):
+        return text
+    fingerprint = sha256_text(text)
+    if (state.get("request_step") in state.get("seen_user_steps", ())
+            and fingerprint != state.get("live_prompt_hash")
+            and fingerprint in state.get("request_fingerprints", ())):
+        return ""
+    return text
+
+
+def _discard_stale_activity(info):
+    info.update(current_turn_has_ledger_write=False, ledger_write_count=0,
+                current_turn_tool_calls=0, current_turn_checkpoint=False)
+
+
+def logical_turn(state: dict, info: dict, payload: dict, *, pre: bool) -> int:
+    steps = int(payload.get("initialNumSteps") or 0)
+    if (steps > 0 or "seen_user_steps" in state) and all(
+            type(i) is int and i >= 0 for i, _ in info["requests"]):
+        return _indexed_turn(state, info, payload, pre, steps)
+
+    # Older hosts do not supply the initial step. Use only row growth and
+    # distinguishable primary prompts. Do not infer intent from a rollback.
+    rows = info["user_turns"]
+    previous = int(state.get("fallback_turns") or len(state.get("seen_prompt_hashes") or []))
+    high = int(state.get("transcript_high", min(previous, rows)))
+    pending = int(state.get("pending_turns", max(0, previous - high)))
+    growth = max(0, rows - high)
+    absorbed = min(growth, pending)
+    pending -= absorbed
+    new_rows = growth - absorbed
+    turn = previous + new_rows
+    live = str(payload.get("lastUserInput") or "").strip()
+    latest = (info["recent_user_inputs"] or [""])[-1].strip()
+    invocation = int(payload.get("invocationNum") or 0)
+    identity = sha256_text(live or latest)
+    # A caller may reset invocationNum after a rollback. Count only observed
+    # rows and genuinely distinct live primaries. A zero-row callback affects
+    # policy, never the count. A displayed turn number still starts at one.
+    known = set(state.get("request_fingerprints", ()))
+    if state.get("live_prompt_hash"):
+        known.add(state["live_prompt_hash"])
+    seen_before = identity in known
+    hashes = [sha256_text(text.strip()) for _, text in info["requests"]]
+    known.update(hashes)
+    primary = bool(pre and invocation == 0 and live and rows >= high and identity not in known)
+    if live:
+        known.add(identity)
+    state["request_fingerprints"] = sorted(known)
+    if primary:
+        turn += 1
+        pending += 1
+
+    # A growing transcript can prove a new request, but the first arrival
+    # of a previously unplaced sentence can just be an old prefix catching
+    # up. A repeat is fresh only when it has its own additional user row.
+    same_row = bool(live and latest == live)
+    unplaced = seen_before and identity not in hashes[:high]
+    initial = not previous and rows == 1 and not seen_before
+    deferred = info.get("unhandled_primary") and rows == high and not pending and same_row
+    announced = bool((new_rows or deferred) and invocation == 0 and
+                     (same_row or (not live and info["ends_with_user_request"])))
+    # Legacy first-row transcript-only compatibility is intentionally narrow.
+    secondary = bool(initial and invocation == 1 and info["ends_with_user_request"]
+                     and (not live or same_row))
+    mid_turn = pre and state.setdefault("legacy_mid_turn", invocation > 0)
+    uncertain = bool(pre and not (primary or secondary) and (
+        (new_rows and invocation > 0) or (not rows and not previous)))
+    ready = bool(pre and (primary or announced or secondary) and not uncertain)
+    weak_history = bool(announced and (unplaced or new_rows > 1 or (not live and not initial)))
+    if mid_turn and not secondary and identity not in hashes[:high]:
+        weak_history = True
+    if pre and announced and same_row:
+        state["legacy_mid_turn"] = False
+    info.update(fresh_input=ready, input_ready=ready, awaiting_request=uncertain,
+                legacy_secondary=secondary, legacy_cold_history=weak_history)
+    if ready:
+        state.update(live_prompt_hash=identity, live_step=0)
+    state.update(fallback_turns=turn, transcript_high=max(high, rows), pending_turns=pending)
+    if pending or rows < high:
+        _discard_stale_activity(info)
+    return max(1, turn)
+
+
 def handle_event(handler, payload, plugin_root=None, data_dir=None, *, pre=False, enabled_by=None):
+    received = time.time_ns()
     conv_id = payload.get("conversationId")
     if not isinstance(conv_id, str) or not conv_id.strip():
         return {}
@@ -1266,29 +1637,29 @@ def handle_event(handler, payload, plugin_root=None, data_dir=None, *, pre=False
                 return {}
             state["scope_conflict"] = True
             save_state(data_dir, conv_id, state)
-            message = "[context-anchor | isolated] 多个工作区或会话工作区已变更。此会话暂停记忆读写，请在单个工作区新开对话。"
+            message = "[context-anchor | isolated] 工作目录不可用或本次对话的目录集合已改变。记忆读写已暂停，请确认目录后新开对话。"
             return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
         ledgers = resolve_ledger_paths(payload.get("artifactDirectoryPath"), paths)
-        cwd = payload.get("cwd") or (key if key != "__no_workspace__" else None)
+        cwd = payload.get("cwd") or (key if not key.startswith("__") else None)
         transcript = parse_transcript(payload.get("transcriptPath"), active_ledger=ledger_destination(ledgers), cwd=cwd)
+        transcript["received_ns"] = received
         local = transcript["user_turns"]
-        if cfg["skip_subagents"] and not local and not prompt and pre:
-            return {}
-        if cfg["skip_subagents"] and not local and not prompt and not state.get("foreground"):
-            return {}
+        if cfg["skip_subagents"] and not local and not prompt:
+            indexed = pre and payload.get("initialNumSteps")
+            if not indexed and (pre or not state.get("foreground")):
+                return {}
         state["workspace_key"] = key
         if local or prompt:
             state["foreground"] = True
         steps = int(payload.get("initialNumSteps") or 0)
-        if not local:
-            local = int(state.get("fallback_turns") or len(state.get("seen_prompt_hashes") or []))
-            if pre and not int(payload.get("invocationNum") or 0):
-                digest = sha256_text(prompt)
-                if steps > state.get("last_fallback_step", -1) or digest != state.get("last_fallback_prompt_hash"):
-                    local += 1
-                state.update(last_fallback_step=steps, last_fallback_prompt_hash=digest)
-            local = max(1, local)
-        state["fallback_turns"] = local
+        observe_early_user_row(state, transcript, pre=pre)
+        if transcript.get("behind_observation"):
+            save_state(data_dir, conv_id, state)
+            return {}
+        local = logical_turn(state, transcript, payload, pre=pre)
+        observe_refusal(state, transcript, pre=pre)
+        if pre and transcript.get("input_ready") and transcript.get("last_user_explicit"):
+            state.pop("early_user_row", None)
         forked = bool(payload.get("parentConversationId") or state.get("is_forked") or
                       detect_fork(transcript, steps if "is_forked" not in state else 0))
         state["is_forked"] = forked

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v0.6.0-1f4e79?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-v0.6.1-1f4e79?style=flat-square" />
   <img alt="Python" src="https://img.shields.io/badge/python-3.9%2B-3776ab?style=flat-square" />
   <img alt="Dependencies" src="https://img.shields.io/badge/dependencies-zero-2ea44f?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" />
@@ -23,7 +23,7 @@
 3. **写后回声与 L2 空转**：若 Hook 在模型刚改完账本后立刻把整份全文回注进历史轨迹，会不断堆叠重复文本；而如果 L2 卡片强依赖多参数 CLI 才能创建，模型日常根本不会使用。
 4. **短续接漏召回**：只拿最后一句（如“继续按上轮方案改”）做关键词匹配时，前两轮的核心主题词无法参与召回。
 
-**Context Anchor v0.6.0** 使用**纯 Python 标准库 + 本地 Markdown + Antigravity 原生生命周期 Hook（`PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop`）**，在不污染代码仓库的前提下提供可检查的本地记忆与回查入口。
+**Context Anchor v0.6.1** 使用**纯 Python 标准库 + 本地 Markdown + Antigravity 原生生命周期 Hook（`PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop`）**，在不污染代码仓库的前提下提供可检查的本地记忆与回查入口。
 
 ---
 
@@ -38,11 +38,15 @@
 | `确认进度：目录=已核对页码｜下一步检查索引`、`完成任务：目录` | 建立或更新单张进度卡，完成时清空其正文并撤销。仅记录用户已确认的非保密内容。 |
 | `继续` | 新对话只有一张活动项目卡时提供候选证据，多个候选先核对。已有账本时优先沿用本会话。连续多轮短答仍会回查最近的有效主题。 |
 
-这些操作限于一个工作区，分支不自动保存。多根工作区或同一会话切换工作区会暂停该会话的记忆读写，需在单一工作区开启新对话。手工卡可在前置元数据设置 `status: completed`、`status: archived` 或 `expires: YYYY-MM-DD`，到期日按本地日期从当天起停止召回。无效到期日期也跳过。普通的项目进展仍需由模型核实、归纳并更新卡片，插件不会自行判断测试通过。
+可说「以后用简体中文回复，回答简洁一点，先给结论再展开」「记住：先跑单元测试再提交」或 “From now on, reply in English and keep answers concise.”。多项偏好按已支持的句式整体识别。命名值可包含少量已知描述，例如「记住：配色=深青底，银白字，编号雪雀73」。逗号后的其他请求、不明确的句尾或「仅本轮有效」等临时要求会跳过自动保存。解析器依据有限的规则工作，无法识别所有自然语言。请将非保密偏好单独成句，不要把待办或敏感材料放在同一条指令里。长规则可用「忘记：原规则」撤销。普通新会话可同时看到活动项目和偏好摘要，仍应先核对相关性。可用 `/codex-bridge 继续上次的目录索引` 明确请求续接。
+
+宿主有步号时，插件按已看到的用户输入与尚未落盘的请求步号去重。同一步先收到空白回调、又收到可能来自旧步骤的文字时，以及连续缺行、无法区分原始请求时，先保留轮次并暂停写入，等当前用户行补齐后再确认。等待期间同名卡片已经在其他对话中撤销或更新时，保留较新的决定。旧回调不应解开当前拒存限制，也不应把只读状态带到下一轮。遇到一直没有补齐的记录，应以有效卡片和保存回执为准。仅靠缺少步号、转录和来源的重复文字无法可靠还原用户意图。缺少宿主步骤总数时，后续调用不能靠多条旧记录授权写入。初次只出现一条用户原文时，兼容路径允许后续第一次调用初始化一张新卡，但不得替换已有决定或恢复已撤销卡。首次载入多条记录且无法分清新旧指令时，单独再发一次更正。为判重保存的是本地会话指纹和步骤位置，不会复制历史对话原文。
+
+分支不自动保存。多目录项目按同一组有效目录建立独立记忆区，顺序无关，既不读取单目录卡片，也不使用其中一个目录的项目账本和 Engramory 索引。以钩子给出的会话账本与工作区记忆路径为准。增删目录后请新开对话。任一目录受限则整组停用。手工卡可在前置元数据设置 `status: completed`、`status: archived` 或 `expires: YYYY-MM-DD`，到期日按本地日期从当天起停止召回。无效到期日期也跳过。普通的项目进展仍需由模型核实、归纳并更新卡片，插件不会自行判断测试通过。
 
 ### English quick guide
 
-Standalone Chinese requests such as `以后都用中文回复。` set a workspace default. Use `remember theme=blue` to save a named preference and `forget theme` to revoke an unedited managed card. This clears the card body and refreshes the index. Host transcripts, manual notes and backups remain. A short “continue” can surface one active workspace project for verification. Multiple candidates require disambiguation. Multiple roots or changing roots in one chat suspend memory for that conversation. Set `status: completed` or `expires: YYYY-MM-DD` to retire a manual card. Hooks make no network calls. Injected text may be sent to the host’s model. Keep confidential work out of memory.
+Standalone Chinese requests such as `以后都用中文回复。` set a workspace default. Use `remember theme=blue` to save a named preference and `forget theme` to revoke an unedited managed card. This clears the card body and refreshes the index. Host transcripts, manual notes and backups remain. A short “continue” can surface one active workspace project for verification. Multiple candidates require disambiguation. A stable set of roots has a separate shared store, independent of folder order. Changing that set suspends memory for the existing conversation. Start a new conversation to use the new set. Set `status: completed` or `expires: YYYY-MM-DD` to retire a manual card. Ambiguous replays and missing user steps can delay automatic writes until a matching transcript entry arrives. On hosts without a reliable step count, a secondary call cannot overwrite an existing decision based on a stale transcript. Send named preferences separately from questions or follow-up work. Verify the active card and receipt before relying on it. Hooks make no network calls. Injected text may be sent to the host’s model. Keep confidential work out of memory.
 
 
 - 长对话中可直接说“继续按上轮方案做，先核对我改过的要求”。插件在当前会话的用户发言中查找相关更正，按先后顺序提供少量带步号的原话。普通日志出现截断标记时，仅核对同会话完整日志中步号和首尾文字一致的用户发言。长消息优先保留与本次问题相关的更正。由模型核对当前决定与实际文件。
@@ -216,7 +220,7 @@ python scripts/ledger_tool.py check --target "<ledger_path>"
 
 ```text
 context-anchor/
-├── plugin.json                      # Antigravity 插件清单 (v0.6.0)
+├── plugin.json                      # Antigravity 插件清单 (v0.6.1)
 ├── hooks.json                       # PreInvocation + PreToolUse + PostToolUse + Stop 生命周期钩子
 ├── config.default.json              # 4 轮节奏与分离式预算默认配置
 ├── assets/logo.svg                  # 插件图标
@@ -239,6 +243,7 @@ context-anchor/
 
 ## 版本记录
 
+- **v0.6.1** 支持可拆分的多项偏好、独立的项目与偏好摘要预算、标题和摘要匹配。修复转录延迟和失效卡片误判，按目录组合隔离记忆。
 - **v0.6.0** 增加中文长期偏好识别、偏好撤销、已确认进度卡、过期过滤、连续短句续接与工作区切换保护。
 - **v0.5.1** 仅凭成功回执确认写账本，支持 `更正：已有名称=新值`。只在明确续接且主题匹配时提供旧会话候选。受保护来源不能导入共享记忆。
 - **v0.5.0** 增加纯文字回查、压缩后带步号的更正、工作区索引、命名偏好和 Engramory 只读兼容。单次注入按总字符数截取。

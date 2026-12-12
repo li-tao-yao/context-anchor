@@ -6,26 +6,26 @@ import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from recall import (CONTINUE, CORRECTION, READ_ONLY, bounded_message, card_evidence,
-                    previous_ledger, prior_requests, read_engramory, related_cards, remember_preference, workspace_brief)
+from recall import (CONTINUE, CORRECTION, EXACT_REPLY, NO_RESUME, bounded_message, card_evidence,
+                    previous_ledger, prior_requests, read_engramory, related_cards, remember_preference, unconfirmed_preference, workspace_brief)
 
 from common import (
     DEFAULT_LEDGER_TEMPLATE, PRIVATE, HookContext, atomic_write_text, cards_fingerprint,
-    copy_ledger_on_fork, find_fork_parent, handle_event, hook_main, is_paused,
+    copy_ledger_on_fork, current_live_input, excludes_memory, find_fork_parent, handle_event, hook_main, is_paused,
     is_template_only, load_registry, match_l2_memories, measure_ledger_metrics,
     recall_context, render_live_index, resolve_memories_dir, scan_memories_dir,
     strip_l2_index, touch_workspace, update_registry,
 )
 
 
-def open_ledger(ctx: HookContext, triggers: list[str]):
+def open_ledger(ctx: HookContext, triggers: list[str], *, allow_parent=True):
     active, mode = ctx.active()
     if active or ctx.session is None:
         return active, mode
     state, info = ctx.state, ctx.transcript
     # Rootless chats all share a sentinel key. Step proximity alone cannot identify a parent.
     can_inherit = ctx.ws_mem_dir is not None or bool(ctx.payload.get("parentConversationId"))
-    if can_inherit and ctx.config["inherit_on_fork"] and ctx.forked and not state.get("fork_checked"):
+    if allow_parent and can_inherit and ctx.config["inherit_on_fork"] and ctx.forked and not state.get("fork_checked"):
         parent = find_fork_parent(
             load_registry(ctx.data_dir, ctx.config["registry_max_entries"]),
             ctx.conversation_id, ctx.workspace_key,
@@ -50,15 +50,30 @@ def open_ledger(ctx: HookContext, triggers: list[str]):
 def process(ctx: HookContext):
     state, cfg, info = ctx.state, ctx.config, ctx.transcript
     triggers = []
-    live_input = str(ctx.payload.get("lastUserInput") or "").strip()
-    prompt = live_input or (info["recent_user_inputs"] or [""])[-1]
+    live_input = current_live_input(state, ctx.payload.get("lastUserInput"))
+    refused = info.get("refused", False)
+    if info.get("awaiting_request"):
+        # The host has not supplied the new instruction yet. Do not apply, recall,
+        # or act on an older instruction while the transcript is catching up.
+        state["memory_read_only"] = True
+        return {}
+    prompt = info.get("confirmed_prompt") or live_input or (info["recent_user_inputs"] or [""])[-1]
     # A cold replay can end with an old directive followed by a model reply or checkpoint.
     # Some hosts provide a live request only in the transcript, on invocation 0 or 1.
-    fresh = (int(ctx.payload.get("invocationNum") or 0) <= 1
-             and (bool(live_input) or info["ends_with_user_request"]))
-    read_only = bool(READ_ONLY.search(prompt))
-    state["memory_read_only"] = read_only
-    ledger, mode = ctx.active() if read_only else open_ledger(ctx, triggers)
+    fresh = info["input_ready"]
+    if info.get("corrected_receipt"):
+        # Supersede only provisional markers for the corrected host step.
+        for marker in ("suppress_stop_turn", "saved_preference_turn"):
+            if state.get(marker) == ctx.turn:
+                state.pop(marker)
+    read_only = bool(refused or excludes_memory(prompt) or unconfirmed_preference(prompt, info))
+    if fresh or refused or "memory_read_only" not in state:
+        state["memory_read_only"] = read_only
+        if read_only or EXACT_REPLY.search(prompt) or PRIVATE.search(prompt):
+            state["suppress_stop_turn"] = ctx.turn
+    else:
+        read_only = bool(state.get("memory_read_only") or read_only)
+    ledger, mode = ctx.active() if read_only else open_ledger(ctx, triggers, allow_parent=not NO_RESUME.search(prompt))
     raw = ledger.read_bytes() if ledger else b""
     text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     core = strip_l2_index(text)
@@ -79,6 +94,7 @@ def process(ctx: HookContext):
     saved = remember_preference(ctx, prompt) if fresh and not read_only else None
     if saved:
         triggers.append(saved[0])
+        read_only = read_only or bool(state.get("memory_read_only"))
     session_dir = resolve_memories_dir(ledger) if ledger else None
     session = scan_memories_dir(session_dir)
     workspace = scan_memories_dir(ctx.ws_mem_dir)
@@ -98,8 +114,8 @@ def process(ctx: HookContext):
     if saved:
         evidence.append(saved[1])
     correction = bool(CORRECTION.search(prompt))
-    recall_turn = (bool(CONTINUE.search(prompt)) and info["user_turns"] > 1
-                   and info["recent_user_inputs"][-1].strip() == prompt)
+    recall_turn = (bool(CONTINUE.search(prompt)) and ctx.turn > 1 and fresh
+                   and (state.get("pending_turns") or (info["recent_user_inputs"] or [""])[-1].strip() == prompt))
     new_request = state.get("last_recall_turn") != ctx.turn
     full = False
     if ledger:
@@ -191,7 +207,7 @@ def process(ctx: HookContext):
             triggers.append("resume_candidate")
             evidence.append(previous)
     external, warnings = ([], [])
-    if ctx.ws_mem_dir:
+    if ctx.ws_mem_dir and not ctx.workspace_key.startswith("__workspace_set__-"):
         try:
             external, warnings = read_engramory(ctx.workspace_key)
         except (OSError, ValueError):

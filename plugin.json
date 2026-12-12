@@ -1,7 +1,7 @@
 {
   "name": "context-anchor",
   "displayName": "Context Anchor",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Local task memory for Antigravity. Recall workspace preferences, latest corrections and confirmed progress after compaction. Keep private ledgers isolated and retire stale cards.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

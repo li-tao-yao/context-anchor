@@ -1,12 +1,12 @@
 # Context Anchor
 
 <p align="center">
-  <strong>Two-Tier Working Memory (L1 Ledger + L2 Topic Cards) for Google Antigravity</strong><br/>
-  面向 Google Antigravity 的零依赖 L1 + L2 分层工作记忆插件：防压缩失忆、防多版本串稿、防懒召回、原生支持 <code>/btw</code> 分支隔离。
+  <strong>Two-Scope, Two-Tier Working Memory for Google Antigravity</strong><br/>
+  面向 Google Antigravity 的零依赖双层工作记忆插件：工作区跨会话共享卡片 + 单会话 L1 进度账本 + L2 专题卡，4 轮复核、压缩后同步、零同轮写回声、原生 <code>/btw</code> 隔离继承。
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-v0.3.0-1f4e79?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-v0.6.0-1f4e79?style=flat-square" />
   <img alt="Python" src="https://img.shields.io/badge/python-3.9%2B-3776ab?style=flat-square" />
   <img alt="Dependencies" src="https://img.shields.io/badge/dependencies-zero-2ea44f?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-64748b?style=flat-square" />
@@ -16,82 +16,106 @@
 
 ## 解决什么问题？
 
-在持续几十到上百轮的深度任务中（如长篇技术方案/架构文档多轮迭代、中大型工程重构、复杂系统设计与调试），大模型工作记忆往往在三个地方失效：
+在持续多日、跨越多个对话窗口的中大型工程与文档迭代中，AI 助手的记忆失效通常来自四个具体环节：
 
-1. **压缩失忆（Compaction Amnesia）**：长对话触发自动压缩或 `/compact` 后，早期敲定的硬参数、红线约束和否决理由极易被过度概括甚至丢失。
-2. **多版本串稿（Stale-Version Drift）**：文稿或方案迭代到 v10+ 后，历史对话里混杂着 v1～v9 的废弃草稿，模型容易重新提出已否决方案，或把旧版符号/编号带入最新版。
-3. **两难困境——单文件塞不下 vs 二级文档懒得读（Lazy Recall）**：把全部细节塞进单文件很快会超限并浪费上下文；而如果把所有规则都丢进外部按需读取文档或向量库，模型又经常“偷懒不查”，或者把旧版本草稿误召回。
+1. **新开会话即清零**：仅靠单会话草稿，同一工作区开第 2 个、第 20 个对话时又从空白开始，之前沉淀的偏好、历史纠正和项目进度全部丢失。
+2. **看不清“任务做到哪一步了”**：把目标、结论和进度混写成几行抽象概括，缺少带验证证据的 `Done / In Progress / Blocked / Remaining` 清单，压缩后模型容易重复做或漏掉未完成项。
+3. **写后回声与 L2 空转**：若 Hook 在模型刚改完账本后立刻把整份全文回注进历史轨迹，会不断堆叠重复文本；而如果 L2 卡片强依赖多参数 CLI 才能创建，模型日常根本不会使用。
+4. **短续接漏召回**：只拿最后一句（如“继续按上轮方案改”）做关键词匹配时，前两轮的核心主题词无法参与召回。
 
-**Context Anchor** 将计算机存储层次引入 Agent 会话管理，用**零第三方依赖、纯本地 Markdown + Antigravity 原生 `PreInvocation` Hook** 一次解决上述三个痛点。
+**Context Anchor v0.6.0** 使用**纯 Python 标准库 + 本地 Markdown + Antigravity 原生生命周期 Hook（`PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop`）**，在不污染代码仓库的前提下提供可检查的本地记忆与回查入口。
 
 ---
 
-## L1 + L2 混合架构
+## 日常使用
+
+| 单独发送的消息 | 当前工作区里的变化 |
+| --- | --- |
+| `以后都用中文回复。`、`以后回复简洁一点。`、`以后回答先给结论，再解释原因。` | 分别维护“回复语言”“回复篇幅”“回复顺序”。只识别有限的独立句式，临时要求、示例、问句和多行文本不触发这项自动保存。 |
+| `更正，以后默认用英文回答。` | 原地更新“回复语言”。新会话和压缩后优先展示最多六条偏好摘要，当前指示优先。 |
+| `记住：配色=浅蓝`、`更正，配色改为墨绿。` | 命名偏好可自定义。单独的命名更正只改已有的托管卡。 |
+| `忘记：回复语言` | 用无正文的撤销标记覆盖插件自己生成的偏好卡。手工修改过的卡、独立笔记、宿主历史和备份保留。 |
+| `确认进度：目录=已核对页码｜下一步检查索引`、`完成任务：目录` | 建立或更新单张进度卡，完成时清空其正文并撤销。仅记录用户已确认的非保密内容。 |
+| `继续` | 新对话只有一张活动项目卡时提供候选证据，多个候选先核对。已有账本时优先沿用本会话。连续多轮短答仍会回查最近的有效主题。 |
+
+这些操作限于一个工作区，分支不自动保存。多根工作区或同一会话切换工作区会暂停该会话的记忆读写，需在单一工作区开启新对话。手工卡可在前置元数据设置 `status: completed`、`status: archived` 或 `expires: YYYY-MM-DD`，到期日按本地日期从当天起停止召回。无效到期日期也跳过。普通的项目进展仍需由模型核实、归纳并更新卡片，插件不会自行判断测试通过。
+
+### English quick guide
+
+Standalone Chinese requests such as `以后都用中文回复。` set a workspace default. Use `remember theme=blue` to save a named preference and `forget theme` to revoke an unedited managed card. This clears the card body and refreshes the index. Host transcripts, manual notes and backups remain. A short “continue” can surface one active workspace project for verification. Multiple candidates require disambiguation. Multiple roots or changing roots in one chat suspend memory for that conversation. Set `status: completed` or `expires: YYYY-MM-DD` to retire a manual card. Hooks make no network calls. Injected text may be sent to the host’s model. Keep confidential work out of memory.
+
+
+- 长对话中可直接说“继续按上轮方案做，先核对我改过的要求”。插件在当前会话的用户发言中查找相关更正，按先后顺序提供少量带步号的原话。普通日志出现截断标记时，仅核对同会话完整日志中步号和首尾文字一致的用户发言。长消息优先保留与本次问题相关的更正。由模型核对当前决定与实际文件。
+- 需要跨会话保留非保密偏好时，单独发送 `记住：封面配色=深蓝底白字`。同名更新会替换旧值。工作区索引位于共享卡片目录上一级的 `MEMORY.md`。已有 Engramory 工作区可读取其索引和已引用卡片。
+- 明确说“继续上次的某项任务”才检索同一工作区的候选私有账本。遇到多个近似候选时先核对具体对话。普通新会话使用共享卡片。
+- 历史摘录临时生成。自动识别范围之外的任务账本和卡片仍需模型或用户维护。请勿将保密稿件、专利、研究数据或凭据存入记忆。插件不改变宿主模型的上下文窗口。
+
+## 双域 × 双层架构
 
 ```mermaid
 flowchart LR
-    U["用户输入 (lastUserInput)"] --> H["PreInvocation Hook"]
-    H -->|"变化 / 压缩 / 周期重锚"| L1["L1 常驻工作台<br/>memory_ledger.md<br/>目标 · 高危红线 · 最新基线 · L2 索引"]
-    H -->|"关键词命中 (中英零依赖)"| K["定向 l2_hint 提醒<br/>(同轮自动去重)"]
-    L1 --> A["Antigravity Agent 上下文末端"]
-    K --> A
-    A -->|"命中触发条件时 read_file"| L2["L2 专题记忆卡<br/>memories/*.md<br/>接口规范 · 术语表 · 模块状态 · 排错记录"]
-    L2 -->|"ledger_tool.py sync-index"| L1
-    L1 -.->|"/btw 分支隔离拷贝"| B["隔离副本<br/>(L1 + memories/*.md)"]
+    U["用户输入 (lastUserInput)"] --> P["PreInvocation Hook"]
+    P -->|"首轮 / 外部变更 / 压缩 / 每 4 轮复核"| L1["会话 L1 进度账本<br/>memory_ledger.md<br/>目标 · 硬约束 · 任务进度 · 共识 · 否决 · 下一步"]
+    P -->|"实时扫描磁盘目录 (无漂移)"| W["工作区共享记忆卡<br/>plugin_data/workspaces/<hash>/memories/*.md<br/>project · feedback · user · reference"]
+    P -->|"实时扫描 + 上下文关键词匹配"| L2["会话 L2 专题卡<br/>memories/*.md"]
+    L1 --> A["Antigravity Agent"]
+    W --> A
+    L2 --> A
+    A -->|"write_file / edit_file"| PT["PostToolUse Hook<br/>记录自写哈希 (消除回声) + 编辑计数"]
+    A -->|"正常回合结束"| ST["Stop Hook<br/>压缩后 / 4 轮 / 多处改动漏更时单次提醒"]
 ```
 
-### 核心设计原则
+### 核心设计
 
-- **L1（`memory_ledger.md`）——常驻热区，绝不下沉高危红线**
-  - 始终保持精简（默认 `<= 120 行 / 4000 字符 / 12 KB`，按字符与字节双重计量，消除 UTF-8 中文 3 字节惩罚）。
-  - 只存当前目标、**不可违背的硬约束**、当前最新基线版本、简明否决项、下一步，以及底部自动同步的 **L2 索引表**。
-- **L2（`memories/*.md`）——按需冷区，平时 0 Token 占用**
-  - 将大块结构化知识按主题拆为独立 Markdown 卡片（带极简 YAML Frontmatter：`title` / `trigger` / `keywords` / `updated` / `summary`）。
-  - 每次版本迭代**原地覆写卡片为最新定稿**（历史旧稿交给 Git 或回收站），从源头避免旧版幽灵召回。
-- **确定性反懒召回（`l2_hint`）**
-  - 每轮 `PreInvocation` 自动拿用户输入与 L2 卡片的 `keywords` 做纯 Python 确定性匹配（中文原生子串匹配 + 英文 ASCII 词边界匹配，避免 `"API"` 误命中 `"capital"`）。
-  - 即使 L1 未改动，只要命中关键词即注入 2～4 行精简提醒，精准触发 `read_file`，不重复塞入整份 L1，且同一轮内多次工具调用自动去重。
-
-### 与其他记忆方案的定位对比
-
-| 方案类型 | 代表做法 | 优势 | 局限 | Context Anchor v0.3 的取舍 |
-| :--- | :--- | :--- | :--- | :--- |
-| **纯单文件账本** | 单一 `memory.md` | 简单、零漏读 | 长任务/中文易写满，难以容纳术语表、多章节明细 | 保留为 **L1**，但放宽中文预算并剥离大块明细 |
-| **纯索引 + 多文档** | `MEMORY.md` + `*.md` | 可扩展、纯文本可读 | **Lazy Recall**（模型常偷懒不读 L2）；无宿主级压缩/分支联动 | 吸收为 **L2**，用高危约束驻留 L1 + `l2_hint` + `sync-index` 补齐短板 |
-| **向量数据库 / RAG** | `Mem0`、Graphiti 等 | 适合海量跨项目历史检索 | 需外部服务/模型；多版本迭代易误召回作废旧稿；不可直接审阅 | 刻意保持**零依赖纯 Markdown**，面向高确定性单项目/长会话工作流 |
+1. **工作区共享记忆（跨会话接力，不污染 Git 仓库）**
+   - 存放于本地插件数据目录 `~/.gemini/antigravity/plugin_data/context-anchor/workspaces/<slug-hash>/memories/*.md`，不往你的项目目录乱塞文件。
+   - 按 `type: project | feedback | user | reference` 组织原子 Markdown 卡片（`project` 与 `feedback` 建议写明 **`Why:`** 与 **`How to apply:`**）。
+   - 同一工作区新开任何对话，首轮即自动注入实时派生的 **Workspace Shared Memory Index**，让新会话立刻看见历史纠正、偏好和多条并行任务进度，同时保持各自会话 L1 互不干扰。
+2. **会话 L1 进度账本（6 大结构化板块）**
+   - `1. Goal & Scope` · `2. Hard Constraints` · **`3. Task Progress`（`Done [with evidence]` / `In Progress` / `Blocked` / `Remaining`）** · `4. Current Consensus` · `5. Rejected & Pitfalls` · `6. Active Files & Next`。
+   - 原地覆写最新定稿，高危红线永远留在 L1，不下沉到冷区。
+3. **零摩擦 L2 直写 + 实时派生索引 + 上下文关键词召回**
+   - 直接用 `write_file` / `edit_file` 编写 `memories/*.md` 或工作区共享卡片即可生效，`ledger_tool.py` 仅作可选辅助。
+   - `PreInvocation` 每次直接扫描真实目录生成索引，彻底消除索引与文件脱节。
+   - 短续接语句（如“继续”“按上轮”“next”）自动联合前两轮用户请求正文及 L1 目标/进度段做召回；支持中文单字领域词与英文词边界匹配；按 `(轮次, 压缩世代, 命中卡片指纹)` 去重。
+4. **消除同轮写后回声 + 4 轮 / 压缩后 / 重要改动三触发写入**
+   - `PostToolUse` 精确记录模型自写哈希：同轮内模型刚写完账本，不再把整份全文重复回注进对话历史；而你自己在侧栏手动编辑或跨轮变化仍会立刻生效。
+   - **每 4 轮**触发一次周期复核与重锚；**每次 `CHECKPOINT` 压缩后**立即重注并要求核对同步；**`Stop` Hook** 在压缩后未同步、第 4 轮纯文字对话、用户更正、满 4 轮且有实质操作、或本轮修改了 ≥2 个工作区文件却未更新记忆时做**最多一次**轻量提醒（严格防死循环）。
 
 ---
 
-## 典型使用场景
+## 分离式容量预算（为什么不盲目堆大单文件？）
 
-### 1. 超长多版本技术方案与架构文档
-使用 `/context-anchor pin` 将记忆固定到项目目录 `.agents/context-anchor/`，跨多个新会话无缝接力：
-- **L1 (`memory_ledger.md`)**：锁死核心技术约束、当前定稿基线（如 `v14`）、接口与规范红线、当前待改模块。
-- **L2 (`memories/*.md`)**：按专题拆分并原地覆写——例如拆分为 `api_contract.md`、`glossary.md`、`module_status.md`、`debug_pitfalls.md`。
+`v0.5.0` 将 **L1 正文预算**、**索引预算** 与 **L2 卡片预算** 彻底解耦，避免 L2 卡片增多误伤 L1，同时因为消除了同轮写后回声，总体上下文占用反而更省：
 
-### 2. 复杂工程调试与 `/btw` 多路线探索
-默认使用会话级 `session` 模式（存放在 `<artifactDirectoryPath>/`，不污染代码仓库）：
-- 主线对话按需更新 L1/L2，压缩时立刻重锚，未变化时静默零开销；
-- 随时发起 `/btw` 支线探索实验方案，插件自动识别唯一真父对话并**隔离拷贝 L1 与全部 `memories/*.md`**；放弃支线零回写污染，升级为主线则继续独立演化。
-
----
-
-## 智能触发机制
-
-| 触发事件 | 注入策略 | 说明 |
+| 层级 | 默认上限 | 说明 |
 | :--- | :--- | :--- |
-| **Turn 1 首轮对话** | `initialized,changed` | 默认 `auto_start: true` 自动建账本并注入；后台子代理会话自动跳过。 |
-| **L1 发生修改** | `changed` | 检测 SHA-256 哈希变动（含侧栏手改或 `sync-index` 刷新）后立刻重注入。 |
-| **发生上下文压缩** | `compacted` | 检测 `transcript.jsonl` 新增 `CHECKPOINT`（自动压缩或 `/compact`）后立刻重新锚定。 |
-| **命中 L2 关键词** | `l2_hint` | 仅注入 2～4 行定向 `read_file` 提示（同轮去重）；若与 L1 触发同轮发生则自动合并。 |
-| **持续无变化** | 每 6 轮 `reanchor` | 间隔 `< 6` 轮且无关键词命中时返回 `{}`，零重复堆叠。 |
-| **开启 `/btw` 分支** | `inherited,changed` | 复制真父对话的非空白 L1 与 `memories/*.md` 隔离副本；项目固定模式下自动附加只读保护提示。 |
+| **L1 核心正文**（不含索引块） | `<= 140 行` / `5500 字符` / `16 KB` | 留足中文 `Task Progress` 与 `Why / How to apply` 空间，同时保持精悍可读 |
+| **实时索引区**（工作区 / 会话各自计算） | `<= 30 条` / `<= 2500 字符` | 超限时优雅截断并附 `Showing X/Y`，杜绝索引撑爆上下文 |
+| **单张 L2 卡片**（会话 & 工作区） | `<= 200 行` / `8000 字符`（软上限） | 未召回时 **0 Token 占用**，命中后按需 `read_file` |
+| **单次注入总防线** | `<= 9000 字符` | 超限时优先保留硬约束、最新基准、文件和相关证据，附省略提示 |
+
+---
+
+## 生命周期 Hook 与触发策略
+
+| Hook 事件 | 触发条件 | 动作 |
+| :--- | :--- | :--- |
+| **`PreInvocation`** | Turn 1（`auto_start: true`） | 初始化 6 节模板 + 注入工作区共享索引（自动跳过后台子代理） |
+| **`PreInvocation`** | 外部编辑 / 跨作用域切换 | `changed`：注入最新 L1（**同轮模型自写静默消重，不回声**） |
+| **`PreInvocation`** | `transcript.jsonl` 新增 `CHECKPOINT` | `compacted`：立即恢复 L1 与双范围索引，并要求核对同步一次 |
+| **`PreInvocation`** | 距上次注入或复核满 **4 轮** | `reanchor`：重锚 L1 并触发 4 轮记忆复核；若仍为空模板则补发填充提示 |
+| **`PreInvocation`** | 命中会话或工作区 L2 关键词 | `l2_hint`：注入精简 `read_file` 提示（支持短续接与压缩后重提示） |
+| **`PreInvocation`** | `/btw` 分支或升级对话 | `inherited`：隔离复制父会话 L1 与 `memories/*.md`。未打开工作区时，须由宿主明确提供 `parentConversationId` 才能继承，单凭两个对话的步号相近不会复制内容。 |
+| **`PreToolUse`** | 写入账本与记忆卡之前 | 对照当前账本路径，拦截错误目标和敏感内容，常规文件照常处理 |
+| **`PostToolUse`** | 写入文件工具成功执行 | 静默更新自写哈希与工作区编辑计数（始终返回 `{}`） |
+| **`Stop`** | 正常结束且未更新记忆，命中压缩未同步 / 用户更正 / 4 轮纯文字或活跃 / ≥2 处工作区编辑 | 每轮最多返回 1 次 `continue` 轻量提醒（受 `continuationActive` / `executionNum` / `fullyIdle` 多重防循环保护） |
 
 ---
 
 ## 快速开始
 
-**环境要求**：Python 3.9+（仅使用标准库，**零第三方包、零数据库、零 API 费用**）。
+**环境要求**：Python 3.9+（纯标准库，**零第三方包、零数据库、零外部 API 费用**）。
 
 ### 安装（Windows）
 
@@ -101,7 +125,7 @@ cd context-anchor
 .\scripts\install.ps1
 ```
 
-插件将同步至 `C:\Users\<用户名>\.gemini\config\plugins\context-anchor\`。打开 Antigravity 桌面端左侧 **Customizations → Installed** 即可看到 **Context Anchor** 卡片，开启后对所有项目自动生效。
+插件将同步至 `C:\Users\<用户名>\.gemini\config\plugins\context-anchor\`。在 Antigravity 桌面端左侧 **Customizations → Installed** 中确认 **Context Anchor** 已开启，即可对所有项目自动生效。
 
 ### 安装（macOS / Linux）
 
@@ -130,67 +154,59 @@ python -m unittest discover -s tests -v
 
 ## 常用指令与 CLI 速查
 
-### 对话内自然指令（`/context-anchor`）
-- `/context-anchor start`：初始化并填充当前会话账本
-- `/context-anchor compact`：整理精简 L1、将大块参考信息下沉为 L2 卡片并校验
-- `/context-anchor pin` / `unpin`：将 L1 + `memories/*.md` 固定到工作区 `.agents/context-anchor/` 或解除固定
-- `/context-anchor pause` / `resume`：暂停或恢复当前账本自动注入
-- `/context-anchor status`：查看模式、行数/字符数/字节数、L2 卡片清单与索引同步状态
+### 对话内指令（`/context-anchor`）
+- `/context-anchor start`：初始化并填充 6 节 L1 账本
+- `/context-anchor compact`：整理 L1、将明细下沉为 L2 卡片并运行 `check`
+- `/context-anchor pin` / `unpin`：安全固定到 `.agents/context-anchor/` 或校验后迁回会话目录
+- `/context-anchor pause` / `resume`：暂停或恢复当前账本注入
+- `/context-anchor status`：查看工作区共享记忆数、会话模式、体积与继承状态
 
-### L2 专题记忆卡片格式与 CLI
-
-每张 L2 卡片保存在同级 `memories/<slug>.md`：
-
-```markdown
----
-title: 核心接口与字段规范
-trigger: 修改后端接口、请求字段或错误码定义前必读
-keywords: [接口, 字段, 错误码, API, schema]
-updated: 2026-11-26
-summary: 统一管理全部核心 API 字段命名、分页格式与错误码约定
----
-
-# 核心接口与字段规范
-
-- 分页响应统一使用 `items` / `total` / `next_cursor`
-- 错误码按模块前缀划分（`AUTH_*`、`SYNC_*`）
-```
-
-通过 `scripts/ledger_tool.py` 管理（自动维护 L1 底部索引，避免手工双写漂移）：
+### CLI 辅助命令（`scripts/ledger_tool.py`）
 
 ```powershell
-# 新建或原地更新 L2 卡片并自动同步 L1 索引
-python scripts/ledger_tool.py memory-save --target "<ledger_path>" `
-  --name "api_contract" --title "核心接口与字段规范" `
-  --trigger "修改接口或字段定义前必读" --keywords "接口,字段,错误码,API" `
-  --summary "统一管理核心 API 字段命名与错误码约定" --body-file "draft.md"
+# 查看当前工作区共享记忆目录与卡片数
+python scripts/ledger_tool.py workspace-path --workspace "<workspace_root>"
 
-# 列出所有 L2 卡片 / 重新同步索引 / 删除废弃卡片 / 体积与同步检查
-python scripts/ledger_tool.py memory-list   --target "<ledger_path>"
-python scripts/ledger_tool.py sync-index    --target "<ledger_path>"
-python scripts/ledger_tool.py memory-delete --target "<ledger_path>" --name "obsolete"
-python scripts/ledger_tool.py check         --target "<ledger_path>"
+# 直接新建或覆写一张工作区共享卡片（project | feedback | user | reference）
+python scripts/ledger_tool.py memory-save --scope workspace --workspace "<workspace_root>" `
+  --name "api_contract" --type feedback --title "接口字段规范" `
+  --trigger "修改后端接口前必读" --keywords "接口,字段,错误码,API" `
+  --summary "统一分页响应和模块错误码前缀" --body-file "note.md"
+
+# 将会话 L2 卡片提升为工作区共享卡片
+python scripts/ledger_tool.py promote --source "<session_card.md>" `
+  --workspace "<workspace_root>" --name "api_contract" --type feedback
+
+# 校验 L1 体积、必填 6 节（含 Task Progress）、空白模板、L2 卡片超限与索引一致性
+python scripts/ledger_tool.py check --target "<ledger_path>"
 ```
 
 ---
 
 ## 个性化配置
 
-如需调整默认参数，不要直接改仓库文件，新建用户配置文件 `~/.gemini/antigravity/plugin_data/context-anchor/config.json` 覆写所需字段（升级插件时自动保留）：
+如需覆写默认参数，新建 `~/.gemini/antigravity/plugin_data/context-anchor/config.json`（升级插件时自动保留）：
 
 ```json
 {
   "auto_start": true,
   "skip_subagents": true,
-  "auto_detect_after_turns": 6,
-  "auto_detect_recheck_turns": 6,
-  "reanchor_every_turns": 6,
-  "max_lines": 120,
-  "max_chars": 4000,
-  "max_bytes": 12288,
-  "l2_index_max_entries": 40,
+  "auto_detect_after_turns": 4,
+  "auto_detect_recheck_turns": 4,
+  "reanchor_every_turns": 4,
+  "checkpoint_review_every_turns": 4,
+  "max_lines": 140,
+  "max_chars": 5500,
+  "max_bytes": 16384,
+  "max_index_chars": 2500,
+  "max_injection_chars": 9000,
+  "l2_index_max_entries": 30,
+  "workspace_index_max_entries": 30,
+  "l2_card_max_lines": 200,
+  "l2_card_max_chars": 8000,
   "l2_keyword_hints": true,
-  "l2_max_hint_matches": 3
+  "l2_max_hint_matches": 4,
+  "enable_stop_review": true
 }
 ```
 
@@ -200,33 +216,42 @@ python scripts/ledger_tool.py check         --target "<ledger_path>"
 
 ```text
 context-anchor/
-├── plugin.json                      # Antigravity 插件清单
-├── hooks.json                       # PreInvocation 生命周期钩子
-├── config.default.json              # 默认阈值与 L2 配置
+├── plugin.json                      # Antigravity 插件清单 (v0.6.0)
+├── hooks.json                       # PreInvocation + PreToolUse + PostToolUse + Stop 生命周期钩子
+├── config.default.json              # 4 轮节奏与分离式预算默认配置
 ├── assets/logo.svg                  # 插件图标
-├── rules/AGENTS.md                  # 常驻 L1 + L2 工作记忆协议
+├── rules/AGENTS.md                  # 常驻工作记忆协议
 ├── skills/context-anchor/SKILL.md   # /context-anchor 管理技能
 ├── scripts/
-│   ├── common.py                    # 配置、L2 Frontmatter/索引/匹配、分叉检测与注册表
-│   ├── pre_invocation.py            # PreInvocation 增量注入与 l2_hint 引擎
-│   ├── ledger_tool.py               # L1/L2 CLI 管理工具
+│   ├── common.py                    # 双域卡片扫描、上下文召回、BOM/引号转录解析、文件锁与原子注册表
+│   ├── pre_invocation.py            # PreInvocation 实时索引、去回声与 4 轮/压缩重锚引擎
+│   ├── post_tool_use.py             # 写入前路径核对、写入后哈希和编辑跟踪
+│   ├── recall.py                    # 限长回查、跨会话匹配与 Engramory 只读接入
+│   ├── stop_hook.py                 # Stop 单次记忆复核与防循环保护
+│   ├── ledger_tool.py               # 双范围记忆管理、promote、check 与事务式 pin/unpin 工具
 │   ├── install.ps1                  # Windows 安装 / 更新 / 卸载脚本
-│   └── install.sh                   # macOS / Linux 安装脚本
+│   └── install.sh                   # macOS / Linux 安装脚本（自动将 4 类 Hook 的解释器改为 python3）
 └── tests/
-    └── test_context_anchor.py       # 自动化测试套件（29 项单元测试与集成冒烟）
+    ├── test_workspace_recall.py     # 偏好、撤销、进度和工作区隔离
+    ├── test_install_safety.py       # 安装安全回归
+    └── test_context_anchor.py       # 单元与集成回归测试
 ```
 
 ## 版本记录
 
-- **v0.3.0**：引入 L1 + L2 分层架构（`memories/*.md` + YAML Frontmatter）、`ledger_tool.py` 的 `memory-save/list/delete/sync-index` 命令、中英文公平字符预算（`4000 chars / 12 KB`）、零依赖关键词定向提醒（`l2_hint`）、以及 `/btw` 分支与 `pin`/`unpin` 的全量 L2 隔离拷贝（29 项测试全通过）。
-- **v0.2.0**：完善 `/btw` 真父对话定位与兄弟分支隔离、修复宿主 `systemMessage.metadata` 兼容性、启用 Turn 1 默认 `auto_start`、扩展至 21 项测试。
-- **v0.1.0**：初版单文件 L1 工作记忆账本、压缩重锚与项目固定模式。
+- **v0.6.0** 增加中文长期偏好识别、偏好撤销、已确认进度卡、过期过滤、连续短句续接与工作区切换保护。
+- **v0.5.1** 仅凭成功回执确认写账本，支持 `更正：已有名称=新值`。只在明确续接且主题匹配时提供旧会话候选。受保护来源不能导入共享记忆。
+- **v0.5.0** 增加纯文字回查、压缩后带步号的更正、工作区索引、命名偏好和 Engramory 只读兼容。单次注入按总字符数截取。
+- **v0.4.0**：新增跨会话工作区共享记忆层（零仓库污染）、6 节任务进度 L1 模板（`Task Progress` + `Why/How to apply`）、4 轮检查重锚与压缩后同步、`PostToolUse` 彻底消除同轮写后回声、`Stop` 单次防漏更提醒、零摩擦 L2 直写与实时派生索引、短续接上下文召回、分离式预算（L1 `140行/5500字/16KB` + 索引 `2500字` + L2单卡 `200行/8000字`）、事务式安全 `pin`/`unpin`、分会话原子注册表与真实 Antigravity 转录格式兼容（68 项测试全通过）。
+- **v0.3.0**：引入 L1 + L2 分层架构、关键词定向提醒（`l2_hint`）与中英文字符预算。
+- **v0.2.0**：完善 `/btw` 真父对话定位、移除 `systemMessage.metadata` 兼容宿主、默认首轮 `auto_start`。
+- **v0.1.0**：初版单文件 L1 工作记忆账本与项目固定模式。
 
 ## 隐私与安全
 
-- 所有状态、L1 账本与 L2 卡片**100% 存储在本地**，零网络调用、零数据上传。
-- 内置协议禁止在记忆文件中写入密码、API Key、Token、Cookie 或私钥明文。
-- Hook 采用 **Fail-Open** 设计：任何异常均静默输出 `{}` 并以退出码 `0` 返回，绝不阻塞主对话。
+- 插件直接在本地读写，无网络调用。**注入内容可能由宿主发送给所选模型**。关键词过滤无法识别全部敏感材料。涉密目录可在工作区或上级目录放置空文件 `.codex-bridge-local-only`，使插件跳过该工作区账本和转录。
+- 严格禁止在记忆文件中写入密码、API Key、Token、Cookie 或私钥明文。
+- 4 类 Hook 均采用 **Fail-Open** 设计。发生异常时，`PreToolUse` 默认放行，返回 `{"decision": "allow"}`，其余 3 类 Hook 返回 `{}`。四者均以退出码 `0` 结束。
 
 ## License
 

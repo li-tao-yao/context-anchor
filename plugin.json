@@ -1,13 +1,13 @@
 {
   "name": "context-anchor",
   "displayName": "Context Anchor",
-  "version": "0.3.0",
-  "description": "Two-tier working memory (L1 ledger + L2 topic cards) for Antigravity: prevents compaction amnesia, stale-version drift, and lazy recall with auto-synced indexes, Chinese-native keyword hints, and isolated /btw fork inheritance.",
+  "version": "0.6.0",
+  "description": "Local task memory for Antigravity. Recall workspace preferences, latest corrections and confirmed progress after compaction. Keep private ledgers isolated and retire stale cards.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "为当前任务开启 Context Anchor 记忆账本，记录核心目标、硬约束与最新共识。",
-    "整理当前 memory_ledger.md，把大块明细下沉为 L2 专题记忆卡并自动同步索引。",
-    "将当前记忆账本与 L2 专题卡片固定到当前项目工作区，供后续新对话持续接力。"
+    "回顾本次对话中我更正过的约束，核对当前采用的版本和下一步。",
+    "以后回答先给结论，再解释原因。",
+    "继续上次的任务，先核对对应的工作区和文件版本。"
   ],
   "author": {
     "name": "li-tao-yao",

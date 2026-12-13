@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -19,6 +20,7 @@ from typing import Any
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "auto_start": True,
+    "project_continuity": True,
     "skip_subagents": True,
     "auto_detect_after_turns": 4,
     "auto_detect_recheck_turns": 4,
@@ -108,9 +110,7 @@ SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9\u4e00-\u9fff_.-]+")
 # Exempt complete technical terms only. A credential may itself start with "token-" or "auth.".
 _BEARER_VALUE = (r"bearer\s+(?!(?:tokens?(?:-based)?|auth|headers?|schemes?|authentication|authorization|"
                  r"flows?|prefix(?:es)?|formats?)(?=$|[\s,;:!?，。；：！？（()）\[\]【`*]|\.(?:\s|$)))\S+")
-_PRIVATE_MARKERS = (r"秘密|保密|论文|专利|稿件|审稿|未公开|confidential|manuscript|patent|rebuttal|\.env\b|"
-                    r"(?:科研|研究|实验|试验|原始|临床)数据|研究材料|科研材料|未发表|研究成果|"
-                    r"\b(?:unpublished|(?:research|experimental|clinical) data)\b|"
+_PRIVATE_MARKERS = (r"秘密|保密|confidential|\.env\b|"
                     r"private key|密码|口令|密钥|令牌|私钥|(?<![A-Za-z0-9_])(?:sk-[\w-]{12,}|gh[pousr]_)|"
                     + _BEARER_VALUE)
 _CREDENTIAL_ASSIGNMENT = (r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])))"
@@ -120,9 +120,105 @@ _CREDENTIAL_ASSIGNMENT = (r"(?:(?<![A-Za-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])|(?<=
 RESTRICTED_PATH = re.compile(_PRIVATE_MARKERS + r"|password|passwd|cookie|token\s*[:=]|api[_ -]?key", re.I)
 PRIVATE = re.compile(_PRIVATE_MARKERS + "|" + _CREDENTIAL_ASSIGNMENT, re.I)
 
-READ_ONLY = re.compile(r"(?:不要|别|无需|禁止|不准|不允许|不用)(?:再|先|去)?(?:写入?|修改|新建|创建|更新)(?:任何)?(?:文件|账本|记忆)"
+# Only complete, value-free prohibitions qualify. Never apply these exceptions
+# to filenames, workspace paths, arbitrary suffixes or fragments within a line.
+_LIST_MARKER = r"(?:[-*+]|\d{1,3}[.)])[ \t]+"
+_KEY_TERM = r"(?:private keys?|\x60private keys?\x60)"
+_POLICY_LINE = re.compile(
+    rf"^(?P<indent>[ \t]*)(?P<bullet>{_LIST_MARKER})?"
+    r"(?:(?:不要|禁止|严禁|切勿|请勿|不得|避免|勿)(?:提交|上传|推送|公开|分享|泄露)[ \t]*"
+    rf"(?:{_KEY_TERM}|密码|口令|密钥|令牌|私钥|(?:科研|研究|实验|试验|原始|临床)数据|审稿意见)"
+    r"|(?:do not|don't|never) (?:commit|push|upload|publish|share|expose) "
+    rf"(?:{_KEY_TERM}|(?:research|experimental|clinical) data))"
+    r"[。.!！]?[ \t]*(?=\r?$)", re.I | re.M)
+_LINE_BREAKS = re.compile(r"(?:\r?\n[ \t]*(?=\r?\n|\Z))*\r?\n?")
+_NEXT_BLOCK = re.compile(r"#{1,6}[ \t]+|<!-- context-anchor: l2-index:start -->")
+_SIBLING_ITEM = re.compile(rf"(?P<indent>[ \t]*){_LIST_MARKER}(?P<body>[^\r\n]+)", re.M)
+# The ledger template asks for a reason alongside each constraint. Allow
+# constraint labels, but never arbitrary detail fields or assignments.
+_CONSTRAINT_LABEL = re.compile(r"(?:^|[（(])[ \t]*(?:why|目标|规则|约束|原因|要求)[ \t]*[:：]", re.I)
+_SIBLING_DETAIL = re.compile(
+    r"[:=：＝\\]|(?<![a-z0-9_-])/|~[\w.-]*/|\.\./|(?<![a-z0-9_-])\.[\w.-]", re.I)
+_CREDENTIAL = re.compile(_CREDENTIAL_ASSIGNMENT + "|" + _BEARER_VALUE
+                         + r"|密码|口令|密钥|令牌|私钥|private key|sk-[\w-]{12,}|gh[pousr]_", re.I)
+
+
+def _without_policy_lines(text: str) -> str:
+    def replace(match):
+        # Wrapped text, nested items and assignments can qualify the preceding
+        # line even across an empty line. Only independent blocks may follow.
+        following = _LINE_BREAKS.match(text, match.end()).end()
+        if following == len(text) or _NEXT_BLOCK.match(text, following):
+            return ""
+        policy = _POLICY_LINE.match(text, following)
+        if policy:
+            if len(policy["indent"]) > len(match["indent"]) or (match["bullet"] and not policy["bullet"]):
+                return match[0]
+            return ""
+        sibling = _SIBLING_ITEM.match(text, following)
+        if not match["bullet"] or not sibling or len(sibling["indent"]) > len(match["indent"]):
+            return match[0]
+        body = sibling["body"]
+        if PRIVATE.search(body) or _SIBLING_DETAIL.search(_CONSTRAINT_LABEL.sub(" ", body)):
+            return match[0]
+        return ""
+
+    return _POLICY_LINE.sub(replace, text)
+
+
+_LOG_ESCAPE = re.compile(r"""\\(?:u([0-9A-Fa-f]{4})|(["'/\\nrtbf]))""")
+_LOG_CONTROLS = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f"}
+_MAX_LOG_LAYERS = 6
+
+
+def _decode_log_escape(match: re.Match) -> str:
+    return chr(int(match[1], 16)) if match[1] else _LOG_CONTROLS.get(match[2], match[2])
+
+
+def _contains_sensitive(text: str, pattern: re.Pattern) -> bool:
+    # Check raw text first. A nested JSON log can escape its keys, quotes
+    # or delimiters. Inspect only in memory, never store the decoded copy.
+    # Consume one escape per pair, so a literal backslash survives its own layer.
+    for depth in range(_MAX_LOG_LAYERS + 1):
+        if PRIVATE.search(text) and pattern.search(_without_policy_lines(text)):
+            return True
+        if "\\" not in text:
+            return False
+        if depth == _MAX_LOG_LAYERS:
+            # Fail closed on still-encoded JSON, not a decoded Windows path.
+            return '"' in text and bool(_LOG_ESCAPE.search(text))
+        # Remove the outer string delimiters with their layer. A log fragment
+        # embedded in ordinary prose still needs its escapes inspected.
+        layer = text[1:-1] if text.startswith('"') and text.endswith('"') else text
+        decoded = _LOG_ESCAPE.sub(_decode_log_escape, layer)
+        if decoded == layer:
+            return False
+        text = decoded
+
+
+def has_private_content(text: str) -> bool:
+    return _contains_sensitive(text, PRIVATE)
+
+
+def has_credential_content(text: str) -> bool:
+    return _contains_sensitive(text, _CREDENTIAL)
+
+
+_REFUSAL_ADVERB = r"(?:还是|暂时|暂|先|就|也|都)"
+_REFUSAL_VERB = r"不(?:要|用|需要?|必|再|想|能|允许|可|许)?(?:记|存档|存|留档)"
+_CLAUSE_END = r"(?=[，。！？；：、,.!?;:]|$)"
+READ_ONLY = re.compile(r"(?:别|请勿|禁止|不(?:要|再|用)?)(?:存|记)(?:下)?[这该本]一?[条句个](?:偏好|信息|内容|规则|要求|决定|记忆)?"
+                       rf"{_CLAUSE_END}|(?:不要|别|无需|禁止|不准|不允许|不用)(?:再|先|去)?(?:写入?|修改|新建|创建|更新)(?:任何)?(?:文件|账本|记忆)"
+                       r"|(?:不要|别|不用|无需|禁止|不准|不得|请勿|不需要|不必|不想|不能|不允许|不可|不许)"
+                       r"(?:再)?(?:记|存档|存|留档)(?:下来|下|到|入|进)?"
+                       rf"(?:长期|记忆|工作区|会话|账本|(?:这一?[条句个]|它)?了?吧?{_CLAUSE_END})"
+                       rf"|[这该本]一?[条句个]{_REFUSAL_ADVERB}?{_REFUSAL_VERB}(?:下来)?了?吧?{_CLAUSE_END}"
+                       # Bare 不存/不记 needs an adverb or a closing particle in its own clause.
+                       rf"|(?:^|[，,。！!；;：:、\s])(?:{_REFUSAL_ADVERB}{_REFUSAL_VERB}(?:下来)?了?吧?"
+                       rf"|{_REFUSAL_VERB}(?:下来了?吧?|了吧?|吧)){_CLAUSE_END}"
                        r"|(?:不要|别|不用|无需|禁止|不准|不允许|不能|不得|请勿|不可|不许|不必|不需要|不想)"
-                       r"[^。！？；\r\n]{0,24}?(?:记住|记忆|记录|记下|记到|记进|记入|保存|存储|存入|存到|存进|持久化|留存|写进账本)"
+                       r"[^。！？；\r\n]{0,24}?(?:记住|记忆|记录(?!\s*日志(?=[，。！？；、,.!?;]|$))|记下|记到|记进|记入|"
+                       r"保存|存储|存入|存到|存进|存起来|存下|持久化|留存|写进账本)"
                        r"|不(?:要|再|用|必)?(?:写入|存到|保存|记录|记下|存入|持久化|留存|记入)(?:到|入|进)?(?:长期|记忆|工作区|会话|档案|账本|[，。！？；,.!]|$)"
                        r"|(?:只|仅)(?:在|限|限于|用于)?(?:当前|这次|本次|本轮|这个|此次)(?:聊天|对话|会话|任务)"
                        r"|(?:仅|只)(?:限于?|在|对|用于?)?(?:本轮|这轮|本回合|这回|这一轮|本次|这次|此次|这一条|本条|当前轮)"
@@ -138,7 +234,17 @@ def intent_text(text: str) -> str:
     return re.sub(r"(?<=[\u3400-\u9fff]) | (?=[\u3400-\u9fff])", "", text)
 
 
+# Suppress only a completed past report before an explicit new request.
+# Keep every other clause (especially a separate opt-out) in the policy check.
+_PAST_READ_ONLY = re.compile(
+    r"(?:上轮|上一轮|上次|这轮|本轮|我)(?:我)?(?:已(?:经)?)?(?:按(?:照)?你的要求|依照你的要求)"
+    r"(?:进行(?:了)?|做(?:了)?)?只读(?:检查|分析|审查)[，,]\s*(?:没有|未)(?:写入长期记忆|修改任何文件)")
+_NEW_REQUEST = re.compile(r"(?:现在|接下来|这次|本次|这一轮)(?:我(?:希望|需要|想让)|请|麻烦)你?")
+
+
 def excludes_memory(text: str) -> bool:
+    if "只读" in text and (pivot := _NEW_REQUEST.search(text)):
+        text = _PAST_READ_ONLY.sub("", text[:pivot.start()]) + text[pivot.start():]
     return bool(READ_ONLY.search(text) or READ_ONLY.search(intent_text(text)))
 
 
@@ -350,6 +456,32 @@ def is_template_only(text: str) -> bool:
     return True
 
 
+def retry_directory_cleanup(remove) -> None:
+    """Windows can briefly report a nonempty directory after its last file is removed."""
+    for attempt in range(5):
+        try:
+            remove()
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 145 or attempt == 4:
+                raise
+            time.sleep(0.05)
+
+
+class RetryingTemporaryDirectory(tempfile.TemporaryDirectory):
+    def __init__(self, *, dir=None):
+        super().__init__(dir=dir, ignore_cleanup_errors=True)
+
+    def cleanup(self):
+        # Retry explicitly so persistent errors remain visible. The standard
+        # finalizer provides best-effort cleanup if the owner is interrupted.
+        try:
+            if os.path.lexists(self.name):
+                retry_directory_cleanup(lambda: shutil.rmtree(self.name))
+        finally:
+            super().cleanup()
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
@@ -361,7 +493,15 @@ def atomic_write_text(path: Path, text: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text.replace("\r\n", "\n").replace("\r", "\n"))
-        os.replace(tmp_path, path)
+        # Brief Windows sharing violations from the host or a file indexer.
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError as exc:
+                if getattr(exc, "winerror", None) not in (5, 32, 33) or attempt == 4:
+                    raise
+                time.sleep(.015 * (2 ** attempt))
     except Exception:
         try:
             if tmp_path.exists():
@@ -535,7 +675,7 @@ def parse_memory_card(path: Path, *, include_body: bool = False) -> dict[str, An
     return {
         "inactive": inactive,
         **({"body": "\n".join(body_lines)} if include_body else {}),
-        "sensitive": bool(PRIVATE.search(text) or PRIVATE.search(path.name)),
+        "sensitive": bool(PRIVATE.search(path.name) or has_private_content(text)),
         "type": meta.get("type") if meta.get("type") in CARD_TYPES else "reference",
         "content_hash": sha256_text(text),
         "filename": path.name,
@@ -656,7 +796,11 @@ def render_live_index(cards: list[dict[str, Any]], scope: str, max_entries: int,
 
 def render_l2_index_block(cards: list[dict[str, Any]], max_entries: int = 30,
                           max_chars: int = 2500) -> str:
-    table, _ = render_live_index(cards, "session", max_entries, max_chars)
+    # A standalone prohibition copied into a table cell would make the
+    # persisted ledger sensitive. Keep the full text in the card and live view.
+    indexed = [dict(card, summary=card["title"]) if _POLICY_LINE.fullmatch(card.get("summary", ""))
+               else card for card in cards]
+    table, _ = render_live_index(indexed, "session", max_entries, max_chars)
     return f"{L2_INDEX_START}\n{table}\n{L2_INDEX_END}" if cards else ""
 
 
@@ -722,18 +866,22 @@ def match_l2_memories(cards: list[dict[str, Any]], user_input: str, max_matches:
     return [card for _, card in scored[:max(0, max_matches)]]
 
 
+# A package name such as Next.js does not request another step or prior context.
+NEXT_CUE = r"next(?!\.[a-z])"
+
+
 def recall_context(prompt: str, transcript: dict[str, Any], ledger_core: str) -> str:
-    cues = r"继续|按上轮|接着|下一步|\b(?:continue|proceed|next)\b"
+    cues = rf"继续|按上轮|接着|下一步|\b(?:continue|proceed|{NEXT_CUE})\b"
     if not prompt or (len(prompt) > 30 and not re.search(cues, prompt, re.I)):
         return ""
     recent = transcript["recent_user_inputs"]
     if recent and recent[-1].strip() == prompt.strip():
         recent = recent[:-1]
-    recent = [s for s in recent if not PRIVATE.search(s)]
+    recent = [s for s in recent if not has_private_content(s)]
     if re.search(cues, prompt, re.I):
         # Repeated short confirmations should not displace the last meaningful topic.
         for _, text in reversed(transcript.get("requests", [])):
-            if not text or text.strip() == prompt.strip() or PRIVATE.search(text) or re.fullmatch(
+            if not text or text.strip() == prompt.strip() or has_private_content(text) or re.fullmatch(
                     r"(?:继续|继续吧|接着|下一步|行|好|好的|可以|确认|收到|明白了?|嗯|就按这个|continue|next|ok|yes|got it)[。！.!]?", text, re.I):
                 continue
             if text not in recent:
@@ -751,7 +899,7 @@ def copy_memories_dir(src_ledger: Path, dst_ledger: Path) -> tuple[int, list[str
         for path in memory_card_paths(src_dir):
             try:
                 content = path.read_text(encoding="utf-8-sig")
-                if PRIVATE.search(content) or PRIVATE.search(path.name):
+                if PRIVATE.search(path.name) or has_private_content(content):
                     continue
                 dest = dst_dir / path.name
                 atomic_write_text(dest, content)
@@ -994,6 +1142,7 @@ def parse_transcript(transcript_path: str | Path | None, active_ledger: str | Pa
                 # Keep this separate from ends_with_user_request. A tool or
                 # checkpoint may already follow a known outstanding user step.
                 result["last_user_explicit"] = result["ends_with_user_request"]
+                result.pop("delivery", None)
                 batches.clear()
                 receipts.clear()
                 result["user_turns"] += 1
@@ -1012,6 +1161,11 @@ def parse_transcript(transcript_path: str | Path | None, active_ledger: str | Pa
                                              _call_id(step), step.get("status") == "DONE" and "error" not in step))
             else:
                 calls = transcript_calls(step)
+                if kind == "PLANNER_RESPONSE":
+                    # Only the last visible response in this turn can identify a delivery.
+                    result.pop("delivery", None)
+                    if not calls and step.get("status") == "DONE" and not step.get("error"):
+                        result["delivery"] = str(step.get("content") or "")[-6000:]
                 if not calls:
                     continue
                 result["current_turn_tool_calls"] += len(calls)
@@ -1228,7 +1382,7 @@ def find_fork_parent(
         if resolved_ledger is not None:
             try:
                 text = resolved_ledger.read_text(encoding="utf-8-sig")
-                substantive = bool(text) and not is_template_only(text) and not is_paused(text) and not PRIVATE.search(text)
+                substantive = bool(text) and not is_template_only(text) and not is_paused(text) and not has_private_content(text)
             except Exception:
                 substantive = False
         if require_ledger and not substantive:
@@ -1530,6 +1684,7 @@ def current_live_input(state, value):
 
 
 def _discard_stale_activity(info):
+    info.pop("delivery", None)
     info.update(current_turn_has_ledger_write=False, ledger_write_count=0,
                 current_turn_tool_calls=0, current_turn_checkpoint=False)
 

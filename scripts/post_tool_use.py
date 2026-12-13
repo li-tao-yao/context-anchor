@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import continuity
 import json
 import os
 import re
 import sys
 from pathlib import Path
 
-from common import (PRIVATE, _CREDENTIAL_ASSIGNMENT, _BEARER_VALUE, HookContext, WRITE_TOOLS, ambiguous_scope, cards_fingerprint, get_data_dir, handle_event, hook_main, load_state,
+from common import (PRIVATE, HookContext, WRITE_TOOLS, ambiguous_scope, cards_fingerprint, get_data_dir,
+                    handle_event, has_credential_content, has_private_content, hook_main, load_state,
                     _safe_conv_id, excludes_memory, file_lock, observe_early_user_row, observe_refusal, parse_transcript, save_state,
                     current_live_input, ledger_destination, normalize_workspace_key, resolve_ledger_paths, resolve_memories_dir, restricted_context,
                     scan_memories_dir, tool_target, touch_workspace, workspace_memories_dir)
@@ -104,6 +106,11 @@ def guard_memory_write(payload):
     # Normalize dot segments separately from resolving links so a redirected write stays detectable.
     normalized = Path(os.path.abspath(candidate))
     target = candidate.resolve()
+    if any(p.name.casefold() == "projects.json" and p.is_relative_to(get_data_dir().resolve() / "workspaces")
+           for p in (normalized, target)):
+        return {"decision": "deny", "reason": "项目记录由插件自动维护，跳过写入，无需创建替代文件。"}
+    if normalized.stem.casefold() in {"memory_placeholder_skip", "memory_ledger_placeholder"}:
+        return {"decision": "deny", "reason": "无需记账时直接结束。不要创建记忆占位文件，也不要换个路径重试。"}
     is_ledger = signature or any(p.name.lower() == "memory_ledger.md" for p in (normalized, target))
     if not is_ledger and not any(p.parent.name.lower() == "memories" for p in (normalized, target)):
         return allow
@@ -111,7 +118,7 @@ def guard_memory_write(payload):
     ledger = ledger_destination(paths)
     if is_ledger:
         if not ledger or target != Path(os.path.abspath(ledger)) or target != normalized or candidate.is_symlink():
-            return {"decision": "deny", "reason": f"Write the Context Anchor ledger only at {ledger}. Never create a placeholder elsewhere."}
+            return {"decision": "deny", "reason": f"Write the Context Anchor ledger only at {ledger}. Never create a placeholder elsewhere. 没有新事实就直接结束，不要换路径重试。"}
     else:
         stores = [workspace_memories_dir(get_data_dir(), key)]
         if ledger:
@@ -128,11 +135,9 @@ def guard_memory_write(payload):
         reason = "Cannot confirm memory write permission. Retry after the current transcript is available."
     if reason:
         return {"decision": "deny", "reason": reason}
-    if any(PRIVATE.search(text) and re.search(_CREDENTIAL_ASSIGNMENT + "|" + _BEARER_VALUE
-                     + r"|密码|口令|密钥|令牌|私钥|private key|sk-[\w-]{12,}|gh[pousr]_", text, re.I)
-           for text in segments):
+    if any(has_credential_content(text) for text in segments):
         return {"decision": "deny", "reason": "检测到凭据格式。移除具体值，只保留非敏感步骤。"}
-    if any(PRIVATE.search(text) for text in segments):
+    if PRIVATE.search(target.name) or any(has_private_content(text) for text in segments):
         return {"decision": "deny", "reason": "包含受限主题。跳过相关材料，仅保留通用操作规则。"}
     return allow
 
@@ -150,6 +155,7 @@ def process(ctx: HookContext):
         if not cwd:
             return {}
         target = Path(cwd) / target
+    candidate = target
     target = target.resolve()
     ledger, _ = ctx.active()
     state = ctx.state
@@ -194,6 +200,7 @@ def process(ctx: HookContext):
                 return {}
             state["workspace_edits_since_ledger_update"] = state.get("workspace_edits_since_ledger_update", 0) + 1
             state["last_workspace_edit_turn"] = ctx.turn
+            continuity.record_file(ctx, candidate)
             break
         return {}
     state.update(last_ledger_update_turn=ctx.turn, workspace_edits_since_ledger_update=0,

@@ -9,7 +9,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +22,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 import common  # noqa: E402
+import recall  # noqa: E402
 from common import DEFAULT_LEDGER_TEMPLATE, atomic_write_text, is_template_only, load_registry  # noqa: E402
 from post_tool_use import guard_memory_write, process_hook as post_hook  # noqa: E402
 from stop_hook import process_hook as stop_hook  # noqa: E402
@@ -78,8 +78,9 @@ def build_linear_steps(user_turns: int, start_step: int = 0, checkpoints_at: lis
 
 class ContextAnchorTests(unittest.TestCase):
     def setUp(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
+        tmp = common.RetryingTemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
         self.data_dir = self.root / "state"
         self.workspace = self.root / "workspace"
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -91,15 +92,6 @@ class ContextAnchorTests(unittest.TestCase):
             os.environ.pop("CONTEXT_ANCHOR_DATA_DIR", None)
         else:
             os.environ["CONTEXT_ANCHOR_DATA_DIR"] = self.old_env
-        for attempt in range(5):
-            try:
-                self._tmp.cleanup()
-                break
-            except OSError as exc:
-                # Windows can defer removal of directory entries after the last handle closes.
-                if getattr(exc, "winerror", None) != 145 or attempt == 4:
-                    raise
-                time.sleep(0.05)
 
     def _conv_dirs(self, conv_id: str) -> tuple[Path, Path]:
         art = self.root / "brain" / conv_id
@@ -812,6 +804,22 @@ class ContextAnchorTests(unittest.TestCase):
         atomic_write_text(child_card, child_card.read_text(encoding="utf-8") + "\n- 分支实验方案\n")
         self.assertNotIn("分支实验方案", parent_card.read_text(encoding="utf-8"))
 
+    @staticmethod
+    def _delay_removal(target):
+        # Simulate two delayed directory removals even on non-Windows hosts.
+        rmdir = os.rmdir
+        delayed = []
+
+        def remove(path, *args, **kwargs):
+            if len(delayed) < 2 and target(Path(path)):
+                delayed.append(Path(path))
+                error = OSError("directory still busy")
+                error.winerror = 145
+                raise error
+            return rmdir(path, *args, **kwargs)
+
+        return patch("os.rmdir", side_effect=remove), delayed
+
     def test_27_pin_and_unpin_preserve_l2_memories(self) -> None:
         art, _ = self._conv_dirs("conv-pin-l2")
         session_ledger = art / "memory_ledger.md"
@@ -848,10 +856,14 @@ class ContextAnchorTests(unittest.TestCase):
         atomic_write_text(pinned_card, pinned_card.read_text(encoding="utf-8") + "\n- 重试 = retry\n")
         art2, _ = self._conv_dirs("conv-unpin-dst")
         dst_ledger = art2 / "memory_ledger.md"
-        self.assertEqual(
-            ledger_main(["unpin", "--workspace", str(self.workspace), "--session-ledger", str(dst_ledger)]),
-            0,
-        )
+        delay, delayed = self._delay_removal(lambda path: path == pinned_card.parent)
+        with delay:
+            self.assertEqual(
+                ledger_main(["unpin", "--workspace", str(self.workspace), "--session-ledger", str(dst_ledger)]),
+                0,
+            )
+        self.assertEqual(delayed, [pinned_card.parent] * 2)
+        self.assertFalse(pinned_card.parent.exists())
         self.assertFalse(pinned_card.exists())
         restored_card = art2 / "memories" / "terms.md"
         self.assertTrue(restored_card.is_file())
@@ -1367,7 +1379,13 @@ class ContextAnchorTests(unittest.TestCase):
         self._cli("resume", "--target", ledger)
         self.assertEqual(ledger.read_text(encoding="utf-8"), "Active change")
         process_hook(p)
-        self._cli("pin", "--workspace", self.workspace, "--session-ledger", ledger)
+        project_dir = self.workspace / ".agents" / "context-anchor"
+        delay, delayed = self._delay_removal(lambda path: path.parent == project_dir.resolve())
+        with delay:
+            self._cli("pin", "--workspace", self.workspace, "--session-ledger", ledger)
+        self.assertEqual(len(delayed), 2)
+        self.assertEqual(delayed[0], delayed[1])
+        self.assertFalse(delayed[0].exists())
         self._post(p, self.workspace / ".agents" / "context-anchor" / "memory_ledger.md")
         msg = self._assert_valid_injection(process_hook(dict(p, invocationNum=1)))
         self.assertIn("mode=project | triggers=changed", msg)
@@ -1475,7 +1493,7 @@ class ContextAnchorTests(unittest.TestCase):
         msg = self._assert_valid_injection(process_hook(p))
         self.assertIn("How to apply:", msg)
         self.assertNotIn("冰蓝", msg)
-        for name, prompt in [("secret", "记住：密码=12345678"), ("private", "记住：论文规则=隐私")]:
+        for name, prompt in [("secret", "记住：密码=12345678"), ("private", "记住：保密规则=隐私")]:
             p, _, _ = self._session(name, prompt=prompt)
             self.assertNotIn("preference_saved", self._assert_valid_injection(process_hook(p)))
         self.assertEqual(self._cli("status", "--workspace", self.workspace)["workspace_l2_count"], 1)
@@ -1519,7 +1537,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertLessEqual(recalled.count(" · "), 4)
 
     def test_protected_workspace_and_sensitive_cards_keep_content_out_of_injections(self):
-        protected = self.workspace / "论文"
+        protected = self.workspace / "保密"
         protected.mkdir()
         p, ledger, _ = self._session("private", body="PRIVATE_MARKER", workspace=protected)
         msg = self._assert_valid_injection(process_hook(p))
@@ -1544,7 +1562,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(check(self.workspace / "scratch.txt", DEFAULT_LEDGER_TEMPLATE), "deny")
         self.assertEqual(check(self.workspace / "scratch.txt", "plain text"), "allow")
         self.assertEqual(check(ledger.parent.parent / "another" / ledger.name, "misrouted"), "deny")
-        self.assertEqual(check(ledger, "稿件原文"), "deny")
+        self.assertEqual(check(ledger, "保密原文"), "deny")
         self.assertEqual(check(ledger.parent / "memories/note.md", "保密内容"), "deny")
         self.assertEqual(check(ledger, "confirmed task scope"), "allow")
 
@@ -1621,8 +1639,8 @@ class ContextAnchorTests(unittest.TestCase):
             "password=test", "PASSWD : test", "Cookie: sid=test", "secret = test", "api_key=test",
             "api-key: test", "api key = test", "token:test", '{"cookie":"test"}', '{"token" : "test"}',
             "private key", "sk-" + "x" * 12, "ghp_example", "Bearer sample-only", ".env.local",
-            "manuscript", "patent", "rebuttal", "confidential", "秘密", "保密", "论文", "专利",
-            "稿件", "审稿", "未公开", "密码", "口令", "密钥", "令牌",
+            "confidential", "秘密", "保密", ".env",
+            "密码", "口令", "密钥", "令牌",
         ):
             with self.subTest(text=text):
                 call = {"name": "write_to_file", "args": {"TargetFile": str(ledger), "CodeContent": text}}
@@ -1633,7 +1651,7 @@ class ContextAnchorTests(unittest.TestCase):
         self._cli("memory-save", "--workspace", self.workspace, "--name", "auth", "--body", "secret=test", code=2)
 
     def test_restricted_directories_and_ancestor_marker_stay_protected(self):
-        for folder in ("论文", "专利", "审稿", "未公开", "manuscripts", "patents", "cookie", "password", "api_key"):
+        for folder in ("保密", "秘密", "confidential", "cookie", "password", "api_key"):
             with self.subTest(folder=folder):
                 self.assertTrue(common.restricted_workspace(str(self.workspace / folder / "src")))
         root = self.workspace / "sub"
@@ -2137,6 +2155,175 @@ class ContextAnchorTests(unittest.TestCase):
         common.touch_workspace(directory, key)
         index = (directory.parent / "MEMORY.md").read_text(encoding="utf-8")
         self.assertEqual(card.name in index, not sensitive)
+
+    def test_value_free_policy_lines_across_guard_injection_cards_and_cli(self):
+        allowed = ("不要提交 private key", "不要提交密钥", "不要提交私钥",
+                   "- 不要提交 private key。\n* 禁止上传密钥\n1. 请勿公开私钥。",
+                   "## Rules\n- Never commit private keys.\n- Do not upload private keys.",
+                   "严禁提交密钥！", "不要提交密码", "不要提交令牌",
+                   "- 不要提交密钥\n- 运行测试\n\n## Next\n整理结果")
+        denied = ("private key", "密钥", "私钥", "本次不要提交密钥", "不要提交密钥.csv",
+                  "不要提交密钥（第 2 组）", "不要提交私钥，另有说明", "不要提交私钥。补充说明",
+                  "不要提交 private key: sample", "不要提交 private key＝sample", "不要提交 private key /tmp/sample",
+                  "不要提交 private key\n  = sample", "不要提交 private key\n  sample",
+                  "不要提交密钥\n\n= 3", "不要提交密钥\n- 路径：/sample", "不要提交密钥\n\n具体内容：sample",
+                  "- 不要提交密钥\n  - 具体内容", "- 不要提交私钥\n- 值：sample",
+                  "- 不要提交密钥\n- 私钥", "1. 不要提交密钥\n2. 令牌：sample",
+                  "不要提交 private key\n- token=sample", "Never commit private keys: sample",
+                  "不要提交密钥\n- **password**: sample", "不要提交密钥\n- 私钥")
+        allowed += ("- 不要提交 `private key`", "- Never commit `private keys`.",
+                    "## 2. Hard Constraints\n- 不要提交 private key\n- 不要提交密钥\n"
+                    "- 仅使用标准库（Why: 零依赖）\n- 保持 UTF-8/LF 编码",
+                    "不要提交密钥\n禁止上传私钥", "## Rules\n  - 不要提交密钥\n- 不要提交私钥")
+        denied += ("`private key`", "不要提交 `private key", "不要提交 private key`",
+                   "Never commit `private keys", "Never commit private keys`",
+                   "不要提交 `private key`：", "不要提交 `private key` sample",
+                   "不要提交 `private key` /tmp/sample", "不要提交 `private key`（另有说明）",
+                   "Never commit `private keys`: sample", "不要提交 `private key`=sample")
+        for policy in ("不要提交私钥", "不要提交 `private key`", "Never commit `private keys`"):
+            for first in ("- 不要提交密钥\n", "- 不要提交 `private key`\n\n"):
+                allowed += (first + "- " + policy,)
+                denied += (first + "  - " + policy, first + policy)
+            denied += ("不要提交密钥\n  " + policy, "不要提交密钥\n  - " + policy)
+
+        prefix = "## 2. Hard Constraints\n- 不要提交 `private key`\n- "
+        allowed += tuple(prefix + s for s in ("仅使用标准库（Why: 零依赖）", "目标：仅用标准库", "规则：保持兼容",
+                                             "保持 UTF-8/LF 编码", "仅改 scripts/recall.py"))
+        labels = ("值", "内容", "具体内容", "详情", "明文", "路径", "位置", "文件", "目录", "示例", "样例",
+                  "value", "content", "detail", "path", "file", "location", "example", "sample")
+        denied += tuple(prefix + label + ("：" if not label.isascii() else ": ") + "sample" for label in labels)
+        denied += tuple(prefix + s for s in ("参数=sample", "参数＝sample", "http://example.invalid",
+                                            "https://example.invalid", "/tmp/sample", "~/sample", r"C:\temp\sample",
+                                            "C:/temp/sample", "../notes", "src/../notes", ".ssh/sample", ".hidden",
+                                            "src/.hidden", r"folder\sample", "规则：/tmp/sample", "规则：值：sample",
+                                            "目标：私钥", "规则：密钥", "规则：private key"))
+        for blocked, cases in ((False, allowed), (True, denied)):
+            for index, text in enumerate(cases):
+                with self.subTest(blocked=blocked, index=index):
+                    self.assertTrue(common.PRIVATE.search(text))
+                    self.assertEqual(common.has_private_content(text), blocked)
+                    # An earlier allowed card can contain the same bare word
+                    # as a denied ledger. Keep the injection assertions isolated.
+                    name = f"rule-{int(blocked)}-{index}"
+                    with patch.object(self, "workspace", self.workspace / name):
+                        self.workspace.mkdir()
+                        self._assert_memory_policy(name, text, blocked)
+
+    def test_escaped_json_checks_the_same_memory_boundaries(self):
+        for key in ("token", "api_key", "accessToken", "密码"):
+            text = json.dumps({key: "fixture-only"})
+            for depth in range(4):
+                with self.subTest(key=key, depth=depth):
+                    self.assertTrue(common.has_private_content(text))
+                    self.assertTrue(common.has_credential_content(text))
+                    self.assertTrue(common.has_private_content("ordinary log: " + text))
+                text = json.dumps(text)
+        nested = json.dumps(json.dumps({"token": "fixture-only"}))
+        self._assert_memory_policy("encoded-log", nested, True)
+        for i, separator in enumerate(("\n", "\t", "\r\n", "\r", "\b", "\f")):
+            text = '日志 "test"' + separator + "token=" + "fixture-only"
+            for depth in range(1, 8):
+                text = json.dumps(text)
+                with self.subTest(separator=i, depth=depth):
+                    self.assertTrue(common.has_private_content(text))
+                    self.assertTrue(common.has_credential_content(text))
+                    if depth > 4:
+                        continue  # Check the decoding limit separately from downstream behavior.
+                    name = f"control-{i}-{depth}"
+                    self._assert_memory_policy(name, text, True)
+                    self.assertEqual(recall.prior_requests({"requests": [(0, text)]}, "继续", True), "")
+                    # Exercise Stop directly, before PreInvocation can suppress the turn.
+                    payload, _, _ = self._session(name + "-stop", prompt="更正：" + text, body="Baseline")
+                    self.assertEqual(self._stop(payload), {})
+        for text in (json.dumps(json.dumps({"secret_scan": "enabled"})),
+                     r"D:\workspace\utils\example", r'\"token rotation\"', "不要提交 private key"):
+            self.assertFalse(common.has_private_content(text))
+            self.assertFalse(common.has_credential_content(text))
+
+    def test_windows_paths_and_regex_references_survive_log_checks(self):
+        payload, ledger, _ = self._session("literal-log", prompt="review")
+        for i, literal in enumerate((r"C:\new\test\readme.txt", r"D:\notes\repo\temp",
+                                     r"\\server\share\report.md", r"\1", r"\2")):
+            text = literal
+            for depth in range(7):
+                with self.subTest(literal=i, depth=depth):
+                    self.assertFalse(common.has_private_content(text))
+                    self.assertFalse(common.has_credential_content(text))
+                    self.assertEqual(self._guard_decision(payload, ledger, text), "allow")
+                text = json.dumps(text)
+        payload, _, _ = self._session("ordinary-stop", prompt="更正：修改标题", body="Baseline")
+        self.assertEqual(self._stop(payload)["decision"], "continue")
+        self.assertIn("ordinary log", recall.prior_requests({"requests": [(0, "ordinary log")]}, "继续", True))
+
+    def test_policy_code_spans_preserve_credential_and_indentation_checks(self):
+        for policy in ("不要提交 private key", "不要提交 `private key`", "Never commit `private keys`"):
+            first = "- " + policy + "\r\n\r\n"
+            for lead, denied in (("- ", False), ("1. ", False), ("  - ", True), ("\t* ", True), ("", True)):
+                text = first + lead + policy
+                self.assertEqual(common.has_credential_content(text), denied)
+                self.assertEqual(common.has_private_content(text), denied)
+            for suffix in (": sample", "＝sample", " /tmp/notes", " (notes)", "\n- path: sample"):
+                self.assertTrue(common.has_credential_content(policy + suffix))
+                self.assertTrue(common.has_private_content(policy + suffix))
+
+    def test_policy_edits_check_each_segment_and_preserve_higher_priority_denials(self):
+        policy = "不要提交 private key"
+        p, ledger, _ = self._session("policy-edits", body="Current")
+        session = common.resolve_memories_dir(ledger)
+        store = common.workspace_memories_dir(self.data_dir, common.normalize_workspace_key(p["workspacePaths"]))
+        for target in (ledger, session / "policy.md", store / "policy.md"):
+            for tool in ("write_file", "edit_file", "multi_replace_file_content"):
+                self.assertEqual(self._guard_decision(p, target, policy, tool), "allow")
+                self.assertEqual(self._guard_decision(p, target, policy + "：sample", tool), "deny")
+            for first, second in ((policy, "密码"), ("保密资料", policy), (policy, "token=sample")):
+                for tool, edits, field in (("edit_file", "Edits", "Replacement"),
+                                           ("multi_replace_file_content", "ReplacementChunks", "ReplacementContent")):
+                    call = dict(name=tool, args={"Path": str(target), edits: [{field: first}, {field: second}]})
+                    result = guard_memory_write(dict(p, toolCall=call))
+                    self.assertEqual(result["decision"], "deny")
+                    self.assertEqual("凭据" in result["reason"], first == policy)
+        for name in ("不要提交保密资料", "不要提交 private key"):
+            path = session / (name + ".md")
+            self.assertEqual(self._guard_decision(p, path, policy), "deny")
+            atomic_write_text(path, policy)
+            self.assertTrue(common.parse_memory_card(path)["sensitive"])
+            self.assertEqual(self._cli("memory-save", "--workspace", self.workspace, "--name", name,
+                                       "--body", policy, code=2)["status"], "private_content")
+        for i, restricted in enumerate((self.workspace / "保密资料", self.workspace / "marked" / "child")):
+            if i:
+                atomic_write_text(restricted.parent / ".codex-bridge-local-only", "")
+            event, path, _ = self._session(f"restricted-{i}", workspace=restricted)
+            self.assertEqual(self._guard_decision(event, path, policy), "deny")
+            self.assertEqual(self._cli("memory-save", "--workspace", restricted, "--name", "policy",
+                                       "--body", policy, code=2)["status"], "local_only")
+        refusal, path, _ = self._session("policy-refusal", prompt="别写入记忆")
+        process_hook(refusal)
+        self.assertEqual(self._guard_decision(refusal, path, policy), "deny")
+
+    def test_policy_session_index_promotion_fork_and_recall(self):
+        parent, ledger, _ = self._session("policy-parent", prompt="review", body="## Rules\n- 不要提交实验数据")
+        saved = self._cli("memory-save", "--target", ledger, "--name", "policy", "--keywords", "review",
+                          "--body", "不要提交审稿意见")
+        self.assertFalse(common.has_private_content(ledger.read_text("utf8")))
+        self.assertTrue(self._cli("memory-list", "--target", ledger)["l2_index_in_sync"])
+        promoted = self._cli("promote", "--source", saved["memory_path"], "--workspace", self.workspace,
+                             "--name", "promoted")
+        self.assertEqual(promoted["status"], "promoted")
+        source = Path(saved["memory_path"])
+        atomic_write_text(source.with_name("blocked.md"), "不要提交私钥：sample")
+        message = self._assert_valid_injection(process_hook(parent))
+        self.assertIn("不要提交审稿意见", message)
+        self.assertIn("不要提交实验数据", message)
+        self.assertNotIn("blocked.md", message)
+        child, child_ledger, _ = self._session("policy-child", prompt="review")
+        message = self._assert_valid_injection(process_hook(dict(child, parentConversationId="policy-parent")))
+        self.assertIn("inherited", message)
+        self.assertIn("不要提交实验数据", message)
+        copied = common.resolve_memories_dir(child_ledger)
+        self.assertEqual((copied / "policy.md").read_bytes(), source.read_bytes())
+        self.assertFalse((copied / "blocked.md").exists())
+        resumed, _, _ = self._session("policy-reader", prompt="继续上次的会话")
+        self.assertIn("不要提交实验数据", self._assert_valid_injection(process_hook(resumed)))
 
     def test_markdown_credential_assignments_and_unassigned_terms(self):
         allowed = ("**Cookie** policy", "`api_key` rotation", "_password_ hashing", "monkeytoken: example")

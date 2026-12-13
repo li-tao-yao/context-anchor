@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import hashlib
+import continuity
 from datetime import datetime, timezone
 from pathlib import Path
 
 from recall import (CONTINUE, CORRECTION, EXACT_REPLY, NO_RESUME, bounded_message, card_evidence,
-                    previous_ledger, prior_requests, read_engramory, related_cards, remember_preference, unconfirmed_preference, workspace_brief)
+                    preference_hint, previous_ledger, prior_requests, read_engramory, related_cards,
+                    remember_preference, unconfirmed_preference, workspace_brief)
 
 from common import (
-    DEFAULT_LEDGER_TEMPLATE, PRIVATE, HookContext, atomic_write_text, cards_fingerprint,
+    DEFAULT_LEDGER_TEMPLATE, HookContext, atomic_write_text, cards_fingerprint, has_private_content,
     copy_ledger_on_fork, current_live_input, excludes_memory, find_fork_parent, handle_event, hook_main, is_paused,
     is_template_only, load_registry, match_l2_memories, measure_ledger_metrics,
     recall_context, render_live_index, resolve_memories_dir, scan_memories_dir,
@@ -66,10 +68,11 @@ def process(ctx: HookContext):
         for marker in ("suppress_stop_turn", "saved_preference_turn"):
             if state.get(marker) == ctx.turn:
                 state.pop(marker)
+    private_prompt = has_private_content(prompt)
     read_only = bool(refused or excludes_memory(prompt) or unconfirmed_preference(prompt, info))
     if fresh or refused or "memory_read_only" not in state:
         state["memory_read_only"] = read_only
-        if read_only or EXACT_REPLY.search(prompt) or PRIVATE.search(prompt):
+        if read_only or EXACT_REPLY.search(prompt) or private_prompt:
             state["suppress_stop_turn"] = ctx.turn
     else:
         read_only = bool(state.get("memory_read_only") or read_only)
@@ -77,6 +80,7 @@ def process(ctx: HookContext):
     raw = ledger.read_bytes() if ledger else b""
     text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     core = strip_l2_index(text)
+    private_core = has_private_content(core)
     template = is_template_only(core)
     paused = is_paused(text)
     update_registry(ctx.data_dir, {
@@ -89,6 +93,7 @@ def process(ctx: HookContext):
         "userTurns": ctx.turn, "updatedAt": datetime.now(timezone.utc).isoformat(),
     }, cfg["registry_max_entries"])
     if paused:
+        state["project_tracking_turn"] = 0
         return {}
 
     saved = remember_preference(ctx, prompt) if fresh and not read_only else None
@@ -182,8 +187,12 @@ def process(ctx: HookContext):
             state["last_auto_detect_turn"] = ctx.turn
 
     state.update(last_checkpoint_count=cp, last_checkpoint_step=info["max_checkpoint_step"])
+    project = continuity.prepare(ctx, prompt, fresh, full or compacted, read_only or private_prompt or private_core)
+    if project:
+        triggers.append("project_resume")
+    managed = bool(project or (continuity.tracking(ctx) and state.get("project_key")))
     if full or compacted or ws_changed or (new_request and recall_turn):
-        brief = workspace_brief(workspace, prompt, resume=not ctx.forked and (not ledger or template))
+        brief = workspace_brief(workspace, prompt, resume=not managed and not ctx.forked and (not ledger or template))
         if brief:
             evidence.append(brief)
             if not triggers and recall_turn:
@@ -192,17 +201,21 @@ def process(ctx: HookContext):
         state["last_recall_turn"] = ctx.turn
         if read_only and fresh:
             triggers.append("read_only")
-        if correction and fresh and not read_only and not PRIVATE.search(prompt):
+        hint = preference_hint(prompt) if fresh and not (saved or read_only or private_prompt) else ""
+        if hint:
+            triggers.append("preference_hint")
+            evidence.insert(0, hint)
+        elif correction and fresh and not read_only and not private_prompt:
             triggers.append("correction")
             evidence.append("本轮含更正或硬约束。以最新用户原话为准，检查同类项，替换账本中的冲突旧值。"
                             "只有可复用的非保密偏好才更新同名工作区卡片。")
-        if full or compacted or recall_turn or correction:
+        if not managed and (full or compacted or recall_turn or correction):
             history = prior_requests(info, prompt, full or compacted, workspace, ctx.ws_mem_dir)
             if history:
                 if not triggers:
                     triggers.append("recall")
                 evidence.append(history)
-        previous = previous_ledger(ctx, prompt) if fresh else ""
+        previous = previous_ledger(ctx, prompt) if fresh and not managed else ""
         if previous:
             triggers.append("resume_candidate")
             evidence.append(previous)
@@ -236,9 +249,9 @@ def process(ctx: HookContext):
                 notes.append(table)
             elif changed:
                 notes.append(f"No {scope} memory cards remain.")
-    if cfg["l2_keyword_hints"] and prompt and not PRIVATE.search(prompt):
+    if cfg["l2_keyword_hints"] and prompt and not private_prompt:
         cards = session + workspace + external
-        background = recall_context(prompt, info, "" if PRIVATE.search(core) else core)
+        background = recall_context(prompt, info, "" if private_core else core)
         matched = match_l2_memories(cards, prompt, cfg["l2_max_hint_matches"], background)
         matched = related_cards(cards, prompt + " " + background, matched, cfg["l2_max_hint_matches"])
         key = [ctx.turn, cp, cards_fingerprint(matched)]
@@ -265,13 +278,23 @@ def process(ctx: HookContext):
         notes.append(f"Session card paths are relative to {ledger.parent}.")
     if read_only:
         notes = ["本轮只读，不写账本或记忆卡，不追加记账说明。"]
-    if full and template and not ctx.forked and not read_only:
-        notes.append("寒暄、一次性问答和单句润色跳过记账。纯文本中的长期决策也要核对。账本只写入上方 path 指向的文件。跨会话有效的非保密偏好写入"
+    if managed:
+        prompts = ("Post-compaction", "Populate the ledger", f"{cfg['checkpoint_review_every_turns']}-turn review")
+        notes = [n for n in notes if not n.startswith(prompts)]
+        if template:
+            core = ""
+    if full and template and not ctx.forked and not read_only and not managed:
+        notes.append("寒暄、一次性问答和单句润色跳过记账。纯文本中的长期决策也要核对。无需记账时直接结束，禁止创建占位文件。账本只写入上方 path 指向的文件。跨会话有效的非保密偏好写入"
                      " workspace_memories_dir 下单独的 Markdown 卡片，同一事实原地修订。")
-    if PRIVATE.search(core):
+    if private_core:
         core = "账本含敏感内容，仅限本地核对。"
-    message = bounded_message("\n".join(lines), core.strip() if full else "", notes, evidence,
-                              int(cfg["max_injection_chars"]))
+    budget = max(0, int(cfg["max_injection_chars"]))
+    prefix = ""
+    if project:
+        limit = min(2600, budget // 2)
+        prefix = (project if len(project) <= limit else project[:max(0, limit-12)] + "…有省略，核对原件。") + "\n\n"
+    message = (prefix + bounded_message("\n".join(lines), core.strip() if full else "", notes, evidence,
+                                        budget - len(prefix)))[:budget]
     return {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
 
 

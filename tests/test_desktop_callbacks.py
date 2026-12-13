@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -19,7 +18,7 @@ import stop_hook
 
 class DesktopCallbacks(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = common.RetryingTemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name).resolve()
         self.data = self.home / "state"
@@ -89,6 +88,188 @@ class DesktopCallbacks(unittest.TestCase):
         self.assertEqual(len(common.scan_memories_dir(self.store)), 3)
         self.assertIn("memory_revoked", self.event("forget", "忘记：先跑单元测试再提交"))
         self.assertNotIn("先跑单元测试再提交", self.event("one", "继续", ["记住：先跑单元测试再提交","继续"], cp=True))
+
+    def test_named_lists_save_correct_and_allow_memory_writes(self):
+        examples = [
+            ("记住：技术栈=Python 3.11，PyTorch", "技术栈", "Python 3.11，PyTorch"),
+            ("记住：代码风格=4空格缩进，单引号", "代码风格", "4空格缩进，单引号"),
+            ("记住：图表样式=白色背景，蓝色曲线", "图表样式", "白色背景，蓝色曲线"),
+            ("更新偏好：技术栈=Python 3.12、PyTorch", "技术栈", "Python 3.12、PyTorch"),
+            ("更正：技术栈改为Python 3.11、PyTorch。", "技术栈", "Python 3.11、PyTorch"),
+            ("纠正，代码风格换成2空格缩进、双引号", "代码风格", "2空格缩进、双引号"),
+            ("更正：图表样式＝灰色背景，黑色曲线", "图表样式", "灰色背景，黑色曲线"),
+            ("Remember: stack=Python 3.11, PyTorch, NumPy, C++", "stack", "Python 3.11, PyTorch, NumPy, C++"),
+            ("记住：配色=红色，绿色、蓝色，白色，黑色", "配色", "红色，绿色、蓝色，白色，黑色"),
+        ]
+        expected = {}
+        for i, (text, title, value) in enumerate(examples):
+            with self.subTest(text=text):
+                self.assertIn("preference_saved", self.event(f"lists-{i}", text))
+                self.assertFalse(self.state()["memory_read_only"])
+                expected[title] = value
+                self.assertEqual({c["title"]: c["summary"] for c in common.scan_memories_dir(self.store)}, expected)
+                for dest in (self.ledger, self.store / "extra.md"):
+                    call = dict(name="write_file", args={"Path": str(dest), "Content": "sample"})
+                    self.assertEqual(post.guard_memory_write(dict(self.payload, toolCall=call))["decision"], "allow")
+                self.assertEqual(self.stop(), {})
+
+    def test_named_framework_and_noun_phrases_save_and_correct(self):
+        examples = (
+            ("前端", "Next.js"), ("技术栈", "React，Next.js"), ("技术栈", "TypeScript，Next.js，Tailwind"),
+            ("字体", "Open Sans"), ("设计风格", "Material Design"), ("格式", "JSON format"),
+            ("工具", "Docker Compose"), ("模式", "Read-only"), ("风格", "极简设计"),
+            ("风格", "扁平设计，留白充足"), ("排版", "双栏排版"), ("排版", "学术排版"),
+            ("模式", "Print layout，List view"), ("工具", "Vite build、Test-driven"), ("工具", "Next.js build"),
+            ("配色", "高对比，高对比度"), ("主题", "数据分析、成果展示、项目演示"),
+            ("主题", "空间规划、横向比较"), ("模式", "Plan view、Show mode、Start menu"),
+        )
+        for i, (title, value) in enumerate(examples):
+            for verb, prompt in (("save", f"记住：{title}={value}"), ("correct", f"更正：{title}改为{value}")):
+                with self.subTest(prompt=prompt):
+                    self.assertEqual(recall.memory_requests(prompt), [(verb, title, value)])
+                    self.assertFalse(recall.unconfirmed_preference(prompt, {}))
+                    self.assertIn("preference_saved", self.event(f"noun-{verb}-{i}", prompt))
+                    self.assertFalse(self.state()["memory_read_only"])
+                    cards = {c["title"]: c["summary"] for c in common.scan_memories_dir(self.store)}
+                    self.assertEqual(cards[title], value)
+        info = {"recent_user_inputs": [], "requests": [(1, "previous sample")]}
+        for ext in ("js", "ts", "mjs", "cjs", "jsx", "tsx"):
+            value = "React、Next." + ext
+            prompt = "纠正，技术栈换成" + value
+            self.assertEqual(recall.memory_requests(prompt), [("correct", "技术栈", value)])
+            self.assertFalse(recall.unconfirmed_preference(prompt, {}))
+            self.assertFalse(recall.CONTINUE.search(prompt))
+            self.assertEqual(common.recall_context(prompt, info, ""), "")
+        self.assertTrue(recall.CONTINUE.search("next step"))
+        self.assertEqual(common.recall_context("next step", info, ""), "previous sample")
+
+    def test_ambiguous_verbs_with_objects_or_request_leads_are_not_nouns(self):
+        from itertools import product
+        verbs = ("open", "design", "format", "compose", "read", "print", "list", "build", "plan", "show", "start", "test")
+        objects = ("the report", "a poster", "an app", "this", "that", "my notes", "your draft", "our app",
+                   "all", "it", "them", "me", "files", "docs", "reports", "code", "tests", "apps", "scripts",
+                   "servers", "README.md", "notes.md", "recall.py", "report.pdf", "src/main.py", "docs/notes")
+        actions = [verb + " " + obj for verb, obj in product(verbs, objects)]
+        for leads, nouns in (
+            (("先", "再", "并", "请", "帮", "来", "去", "做", "重新", "一下"),
+             ("极简设计", "扁平设计", "双栏排版", "学术排版", "高对比", "高对比度", "数据分析",
+              "项目演示", "空间规划", "成果展示", "横向比较")),
+            (("please ", "then ", "afterwards ", "can you ", "could you ", "help me ", "also ", "next ",
+              "first ", "and ", "now ", "kindly ", "try ", "do "),
+             ("Open Sans", "Material Design", "JSON format", "Docker Compose", "Read-only", "Print layout",
+              "List view", "Vite build", "Test-driven", "Plan view", "Show mode", "Start menu")),
+        ):
+            actions.extend(lead + noun for lead, noun in product(leads, nouns))
+        actions.extend(("next step", "next, run tests", "next write", "then print layout", "please open Sans",
+                        "重新设计", "先做设计", "排版一下", "对比两版", "设计海报", "制作演示", "统计条数",
+                        "分析日志", "展示结果", "比较两个方案", "先数据分析", "再给海报排版", "知道用什么设计"))
+        self.assertEqual(len(actions), 608)
+        for action, template in product(actions, ("记住：风格={}", "记住：风格=极简设计，{}", "更正：风格改成高对比、{}")):
+            text = template.format(action)
+            self.assertFalse(recall.memory_requests(text), text)
+            self.assertTrue(recall.unconfirmed_preference(text, {}), text)
+
+        # Rule recognition still sees the full verb set, including a second
+        # action attached directly to an otherwise valid workflow.
+        for verb in (*verbs, "设计", "展示", "演示", "排版", "对比", "分析", "规划", "比较"):
+            for body in ("提交前运行测试", "不要用模拟数据", "代码注释统一用中文"):
+                text = "记住：" + body + " " + verb + " report.pdf"
+                self.assertFalse(recall.memory_requests(text), text)
+
+    def test_named_list_limits_suggest_shorter_values_without_locking(self):
+        for i, text in enumerate(("记住：技术栈=Python、NumPy、SciPy、PyTorch、Pandas",
+                                  "记住：样式=白底，" + "宽" * 25,
+                                  "更正：样式改为暖色调，蓝色（细线）",
+                                  "请纠正，字体改成" + "汉" * 101,
+                                  "记住：风格=" + "淡" * 381,
+                                  "remember style=blue, teal & gold")):
+            with self.subTest(index=i):
+                message = self.event(f"manual-{i}", text)
+                self.assertIn("记住：名称=项1/项2", message)
+                self.assertNotIn("preference_saved", message)
+                self.assertFalse(self.state()["memory_read_only"])
+                self.assertTrue(recall.unconfirmed_preference(text, {"legacy_cold_history": True}))
+                for dest in (self.ledger, self.store / "manual.md"):
+                    call = dict(name="write_file", args={"Path": str(dest), "Content": "sample"})
+                    self.assertEqual(post.guard_memory_write(dict(self.payload, toolCall=call))["decision"], "allow")
+        self.assertFalse(common.scan_memories_dir(self.store))
+
+    def test_named_list_task_matrix_rejects_and_locks(self):
+        from itertools import product
+        # 8 command forms x 4 placements x 5 joins x 4 leads x 24 actions.
+        commands = ("记住：技术栈=", "更新偏好：技术栈=", "Remember: stack=", "更正：技术栈=",
+                    "纠正：技术栈＝", "更正：技术栈改为", "纠正，技术栈改成", "/context-anchor 更正：技术栈换成")
+        placements = ("{}、PyTorch", "白底{}，PyTorch", "Python 3.11，{}、PyTorch", "Python 3.11、蓝色{}")
+        joins = ("", " ", "，", ",", "、")
+        leads = ("", "先", "再", "并")
+        actions = ("运行测试", "生成图表", "检查结果", "核对报告", "起草通知", "写份总结", "绘制背景", "整理目录",
+                   "评估字体", "复核结果", "加一条线", "发封邮件", "给个建议", "再看一眼", "改一下标题", "制作演示",
+                   "导出表格", "发布版本", "上传文件", "删除文件", "draft a memo", "run tests", "email me", "change the font")
+        count = 0
+        for command, placement, join, lead, action in product(commands, placements, joins, leads, actions):
+            text = command + placement.format(join + lead + action)
+            self.assertFalse(recall.memory_requests(text), text)
+            self.assertTrue(recall.unconfirmed_preference(text, {}), text)
+            count += 1
+        self.assertEqual(count, 15360)
+
+    def test_named_correction_unsafe_tails_lock_both_stores(self):
+        self.event("baseline", "记住：技术栈=Python")
+        for i, tail in enumerate(("、运行测试", "、运行 测试", "、替我写报告", "。处理一下", "\n生成摘要",
+                                  "、可以吗", "，行不行", "？", "、仅本轮", "、临 时", "、今 天", "、只用一次",
+                                  "、别存", "，不保存到长期记忆", "，保密资料", "，https://example.invalid",
+                                  "、" + "长" * 320 + "接着检查文件", "、问一下", "、再说两句",
+                                  "、统计条数", "、改下标题", "、补个示例", "、你怎么看", "、对不对", "、暂定",
+                                  "、provide a summary", "、proofread it", "、keep this temporary",
+                                  "、删掉它", "、启动服务", "、讲解原因", "、加上标题", "、解答疑问", "、/tmp/sample",
+                                  "、图形样式.明日开会", "、work on it", "、answer the question")):
+            with self.subTest(index=i):
+                text = "更正：技术栈改为Python 3.11、PyTorch" + tail
+                message = self.event(f"unsafe-list-{i}", text)
+                self.assertNotIn("preference_saved", message)
+                self.assertNotIn("记住：名称=值", message)
+                self.assertTrue(self.state()["memory_read_only"])
+                self.assertEqual(self.stop(), {})
+                for dest in (self.ledger, self.store / "manual.md"):
+                    call = dict(name="write_file", args={"Path": str(dest), "Content": "sample"})
+                    self.assertEqual(post.guard_memory_write(dict(self.payload, toolCall=call))["decision"], "deny")
+                self.assertEqual([c["summary"] for c in common.scan_memories_dir(self.store)], ["Python"])
+
+    def test_rule_round_trip_and_attached_requests(self):
+        for i, body in enumerate(("提交前运行测试", "先核对" + "目录" * 21 + "和编号再发布",
+                                  "每次先运行测试再提交", "每次修改前核对文件", "务必先核对再发布",
+                                  "不要用模拟数据", "代码注释统一用中文", "禁止使用模拟数据",
+                                  "Never use mock data", "Before submitting run tests")):
+            with self.subTest(body=body):
+                self.assertIn("preference_saved", self.event(f"rule-{i}", "记住：" + body))
+                card, = common.scan_memories_dir(self.store)
+                self.assertEqual((card["title"], card["summary"]), (recall.rule_title(body), body))
+                for tail in ("、运行测试", "，执行脚本", "可以吗", "顺带处理", "帮我整理", "接着生成图表",
+                             "下一步检查", "然后上传文件", "写一份工作总结", "替我核对", "，本轮有效", "别存"):
+                    self.assertFalse(recall.memory_requests("记住：" + body + tail), tail)
+                self.assertIn("memory_revoked", self.event(f"revoke-{i}", "忘记：" + body))
+                self.assertFalse(common.scan_memories_dir(self.store))
+
+    def test_rule_and_style_conflicts_never_fall_back_to_opaque_cards(self):
+        from itertools import product
+        self.event("original", "以后用中文回复")
+        for join, tail in product(("", "、", "，", "以及", "并且", "同时", "然后"),
+                                  ("用中文回复", "运行测试", "起草通知", "可以吗", "顺便整理报告")):
+            text = "记住：默认用英文回复" + join + tail
+            self.assertFalse(recall.memory_requests(text), text)
+        for i, text in enumerate(("记住：默认用英文回复、用中文回复", "以后回复详细一点，不要废话",
+                                  "记住：不要用模拟数据运行测试", "记住：生成测试代码注释统一用中文",
+                                  "记住：代码注释统一用中文并生成报告", "记住：代码注释统一用中文可以吗",
+                                  "记住：代码注释统一用中文改用英文", "记住：不要用模拟数据再用模拟数据",
+                                  "记住：默认使用黑体运行测试", "记住：不要再把这条存起来",
+                                  "记住：回复篇幅=简洁、详细", "更正：回复语言改为英文，中文",
+                                  "Remember: Always answer in English and reply in Chinese",
+                                  "以后直接说重点，另外写个脚本", "记住：工作日志保持清晰，别记下来")):
+            self.assertNotIn("preference_saved", self.event(f"conflict-{i}", text))
+            self.assertEqual([c["summary"] for c in common.scan_memories_dir(self.store)], ["中文"])
+        for i, text in enumerate(("记住：版式偏清爽", "以后回复自然一点", "Remember: tidy prose")):
+            self.assertIn("记住：名称=值", self.event(f"hint-{i}", text))
+
 
     def test_conflicting_manual_card_prevents_partial_save(self):
         self.event("old","以后都用中文回复。")
@@ -171,7 +352,7 @@ class DesktopCallbacks(unittest.TestCase):
 
     def test_guard_categories_without_echo(self):
         self.event("g","帮我整理")
-        for source, kind in [("API_KEY=synthetic-check-only","凭据"),("未公开片段","主题")]:
+        for source, kind in [("API_KEY=synthetic-check-only","凭据"),("保密片段","主题")]:
             tool = {"name":"write_file","args":{"Path":str(self.ledger),"Content":source}}
             result = post.guard_memory_write(dict(self.payload,toolCall=tool))
             self.assertEqual(result["decision"],"deny")

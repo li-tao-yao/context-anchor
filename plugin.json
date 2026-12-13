@@ -1,11 +1,11 @@
 {
   "name": "context-anchor",
   "displayName": "Context Anchor",
-  "version": "0.6.1",
-  "description": "Local task memory for Antigravity. Recall workspace preferences, latest corrections and confirmed progress after compaction. Keep private ledgers isolated and retire stale cards.",
+  "version": "0.7.0",
+  "description": "Google Antigravity 本地零依赖工作记忆与项目续接插件：跨对话自动找回指定底稿、最新实验版、关键约束、长期偏好与下一步，防压缩失忆与版本串稿。Zero-dependency local working memory and cross-chat project continuity plugin for Google Antigravity.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "回顾本次对话中我更正过的约束，核对当前采用的版本和下一步。",
+    "继续上次的项目，先列出我选定的底稿、最近制作版和下一步。",
     "以后回答先给结论，再解释原因。",
     "继续上次的任务，先核对对应的工作区和文件版本。"
   ],

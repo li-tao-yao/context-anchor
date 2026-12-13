@@ -51,9 +51,9 @@ target = Path(sys.argv[2]).expanduser().absolute()
 uninstall = sys.argv[3] == "1"
 python = sys.argv[4]
 files = (
-    "plugin.json", "hooks.json", "config.default.json", "LICENSE", "README.md",
+    "plugin.json", "hooks.json", "config.default.json", "LICENSE", "README.md", "README_EN.md",
     "assets/logo.svg", "rules/AGENTS.md", "skills/context-anchor/SKILL.md",
-    "scripts/common.py", "scripts/recall.py", "scripts/pre_invocation.py",
+    "scripts/common.py", "scripts/recall.py", "scripts/continuity.py", "scripts/pre_invocation.py",
     "scripts/post_tool_use.py", "scripts/stop_hook.py", "scripts/ledger_tool.py",
     "scripts/install.ps1", "scripts/install.sh",
 )

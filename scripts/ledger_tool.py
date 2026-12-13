@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +15,15 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from continuity import project_status  # noqa: E402
 from common import (  # noqa: E402
     CARD_TYPES,
     DEFAULT_LEDGER_TEMPLATE,
     PAUSED_RE,
     PRIVATE,
+    RetryingTemporaryDirectory,
+    retry_directory_cleanup,
+    has_private_content,
     restricted_workspace,
     apply_l2_index_to_text,
     file_lock,
@@ -124,7 +127,7 @@ def migrate_ledger(src: Path, dst: Path) -> tuple[list[Path], list[str]]:
     if src_dir == dst_dir or dst.is_relative_to(src_dir) or src.is_relative_to(dst_dir):
         return [], ["Session and project memory locations overlap"]
     dst.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=dst.parent) as tmp:
+    with RetryingTemporaryDirectory(dir=dst.parent) as tmp:
         stage = Path(tmp)
         staged = stage / "memory_ledger.md"
         atomic_write_text(staged, src.read_text(encoding="utf-8-sig"))
@@ -199,7 +202,7 @@ def cmd_unpin(args: argparse.Namespace) -> int:
             card.unlink()
         directory = resolve_memories_dir(project)
         if directory.is_dir() and not any(directory.iterdir()):
-            directory.rmdir()
+            retry_directory_cleanup(directory.rmdir)
         project.unlink()
         return report("unpinned", removed=str(project), memories_copied_back=len(cards))
 
@@ -288,13 +291,18 @@ def cmd_memory_save(args: argparse.Namespace) -> int:
     ]
     slug = sanitize_memory_slug(args.name)
     path = directory / (slug + ".md")
+    summary = source.get("summary", "")
+    # A summary inferred from a standalone policy in the body would no longer
+    # be standalone in front matter. Let the destination infer it again.
+    if PRIVATE.search(summary) and not has_private_content(summary):
+        summary = ""
     card = format_memory_card(args.title or source.get("title") or slug, body,
                               args.trigger or source.get("trigger", ""),
                               [k for k in keywords if valid_keyword(k)],
-                              args.summary or source.get("summary", ""),
+                              args.summary or summary,
                               args.updated or source.get("updated", ""),
                               args.type or source.get("type", "reference"))
-    if PRIVATE.search(card) or PRIVATE.search(slug):
+    if PRIVATE.search(args.name) or PRIVATE.search(slug) or has_private_content(card):
         return report("private_content", 2, reason="Do not store confidential information in memory.")
     if ledger and not ledger.is_file():
         atomic_write_text(ledger, DEFAULT_LEDGER_TEMPLATE)
@@ -333,7 +341,8 @@ def cmd_memory_delete(args: argparse.Namespace) -> int:
 def workspace_status(workspace):
     key = normalize_workspace_key([workspace])
     directory = workspace_memories_dir(get_data_dir(), key)
-    return {"workspace_memories_dir": str(directory) if directory else None,
+    projects = project_status(directory) if directory and not restricted_workspace(key) else {}
+    return {**projects, "workspace_memories_dir": str(directory) if directory else None,
             "workspace_index": str(directory.parent / "MEMORY.md") if directory else None,
             "workspace_l2_count": len(scan_memories_dir(directory))}
 

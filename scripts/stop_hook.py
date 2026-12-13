@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
+import continuity
 
-from common import excludes_memory, scan_memories_dir, sha256_text
-from common import PRIVATE, HookContext, handle_event, hook_main, is_paused, is_template_only, restricted_workspace
+from common import (HookContext, excludes_memory, handle_event, has_private_content, hook_main, is_paused,
+                    is_template_only, restricted_workspace, scan_memories_dir, sha256_text)
 from recall import CORRECTION, EXACT_REPLY, UNSAFE_VALUE, memory_requests
 
 
@@ -48,7 +49,7 @@ def process(ctx: HookContext):
     prompt = live or ("" if lagging or (identity and sha256_text(latest) != identity) else latest)
     if state.get("memory_read_only") or state.get("suppress_stop_turn") == ctx.turn:
         return {}
-    if excludes_memory(prompt) or EXACT_REPLY.search(prompt) or PRIVATE.search(prompt):
+    if excludes_memory(prompt) or EXACT_REPLY.search(prompt) or has_private_content(prompt):
         return {}
     ledger, _ = ctx.active()
     last_update = int(state.get("last_ledger_update_turn") or 0)
@@ -59,6 +60,10 @@ def process(ctx: HookContext):
         return {}
     text = ledger.read_text(encoding="utf-8-sig")
     if is_paused(text) or restricted_workspace(ctx.workspace_key):
+        return {}
+    if not lagging:
+        continuity.record_delivery(ctx, prompt)
+    if continuity.tracking(ctx) and state.get("project_key"):
         return {}
     if state.get("saved_preference_turn") == ctx.turn:
         wanted = set(state.get("saved_card_ids") or [])
@@ -84,9 +89,9 @@ def process(ctx: HookContext):
         info["checkpoint_count"] > 0 and state.get("ledger_updated_after_checkpoint") is False
     )
     periodic = ctx.turn - last_update >= interval and (edits or info["current_turn_tool_calls"] >= 2)
-    correction = bool(CORRECTION.search(prompt)) and not PRIVATE.search(prompt)
+    correction = bool(CORRECTION.search(prompt))
     text_review = (interval > 0 and ctx.turn % interval == 0 and not info["current_turn_tool_calls"]
-                   and last_update < ctx.turn and not PRIVATE.search(prompt))
+                   and last_update < ctx.turn)
     if correction or text_review or unsynced or periodic or edits >= 2 or (edits and is_template_only(text)):
         state["last_stop_review_turn"] = ctx.turn
         return {"decision": "continue", "reason":
@@ -94,7 +99,7 @@ def process(ctx: HookContext):
                 "检查纯文本中的更正与新决策，原地更新 memory_ledger.md。可跨会话复用的非保密偏好和已确认的非保密项目进度"
                 f"写入 {ctx.ws_mem_dir or 'session memories/'} 下同名卡片（含适用条件和原因），"
                 "进度只写任务、核实依据和下一步，完成后标记 status: completed。"
-                "无新增事实就跳过。勿重发上一份答复，勿将稿件、敏感原话或凭据存入记忆。"}
+                "无新增事实就跳过，禁止创建占位文件。勿重发上一份答复，勿将稿件、敏感原话或凭据存入记忆。"}
     return {}
 
 

@@ -1,5 +1,6 @@
 {
   "auto_start": true,
+  "project_continuity": true,
   "skip_subagents": true,
   "auto_detect_after_turns": 4,
   "auto_detect_recheck_turns": 4,

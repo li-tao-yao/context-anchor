@@ -7,10 +7,7 @@
 
 [简体中文](README.md) · **English** · [Skill Guide](skills/context-anchor/SKILL.md) · [Memory Protocol](rules/AGENTS.md)
 
-![Version](https://img.shields.io/badge/version-v0.7.0-1f4e79?style=flat-square)
-![Python](https://img.shields.io/badge/python-3.9%2B-3776ab?style=flat-square)
-![Dependencies](https://img.shields.io/badge/dependencies-zero-2ea44f?style=flat-square)
-![License](https://img.shields.io/badge/license-MIT-64748b?style=flat-square)
+`v0.7.0` · `Python 3.9+` · `Zero Dependencies` · `MIT License`
 
 </div>
 

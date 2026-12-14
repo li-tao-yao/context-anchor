@@ -151,6 +151,39 @@ class Continuity(unittest.TestCase):
         self.assertFalse(any(x["inferred"] for x in items))
         self.assertIn("蓝灰", self.turn("e", "继续上次的模板"))
 
+    def test_switching_title_or_unknown_resume_cannot_change_previous_project(self):
+        self.turn("chat", "项目：教材。配色改为墨绿。")
+        self.turn("chat", "项目：超声实验 v2.0。配色改为橙色。")
+        self.written("实验_v2.md")
+        msg = self.turn("check", "继续上次的教材")
+        self.assertIn("墨绿", msg)
+        self.assertNotIn("实验_v2", msg)
+        self.assertIn("实验_v2", self.turn("new", "继续上次的超声实验 v2.0"))
+        self.assertIn("轮轨/钢轨对比", self.turn("chat", "项目：轮轨/钢轨对比。目标：比较轮轨。"))
+        for request in ("继续声学仿真", "继续上次的教材第三期", "项目：无效*代号"):
+            self.turn("chat", "继续教材")
+            before = self.project_store().read_bytes()
+            self.turn("chat", request + "。配色改为大红。")
+            self.written("不相关_v3.md")
+            self.assertEqual(before, self.project_store().read_bytes(), request)
+
+    def test_resume_version_is_not_a_project_switch(self):
+        self.turn("versions", "项目：教材。配色改为墨绿。")
+        self.written("教材_v9.md")
+        self.written("教材_v12.md")
+        self.assertIn("用户指定底稿：教材_v9.md", self.turn("versions", "恢复到第九版"))
+        self.assertIn("用户指定底稿：教材_v12.md", self.turn("versions", "沿用第12版"))
+
+    def test_research_hypotheses_and_conditional_edits(self):
+        self.turn("study", "项目：振动分析。目标：检验零假设。下一步：绘制曲线。配色改为墨绿。")
+        self.turn("study", "继续振动分析，若数据波动过大，配色改为红色。")
+        self.turn("study", "假设用户说，项目：错误。配色改为蓝灰。")
+        msg = self.turn("new", "继续上次的振动分析")
+        for word in ("检验零假设", "绘制曲线", "墨绿"):
+            self.assertIn(word, msg)
+        self.assertNotIn("红色", msg)
+        self.assertNotIn("错误", self.project_store().read_text("utf8"))
+
     def series(self, n=15):
         self.turn("series", "项目：轨道讲义。目标：讲清曲线半径。必须保留原图编号。配色改为蓝灰。")
         for i in range(1, n+1):

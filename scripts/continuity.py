@@ -15,8 +15,9 @@ from common import (RESTRICTED_PATH, _workspace_roots, atomic_write_json, file_l
 from recall import NO_RESUME, SHORT_RESUME, UNSAFE_VALUE
 
 # The project name is never used as a filesystem path.
-_NAME = r"([\w·+()（） -]{1,64})"
-_TITLE = re.compile(rf"^(?:请)?(?:新建|切换到|开始)?(?:项目|任务)(?:名称|名)?\s*[:：]\s*{_NAME}$")
+_NAME = r"([\w·+()（） ./\-]{1,64})"
+_DECLARATION = r"^(?:请)?(?:新建|切换到|开始)?(?:项目|任务)(?:名称|名)?\s*[:：]\s*"
+_TITLE = re.compile(rf"{_DECLARATION}{_NAME}$")
 _CLOSE = re.compile(rf"^(?:请)?(完成|忘记)项目\s*[:：]\s*{_NAME}[。！!]*$")
 _RESUME = re.compile(r"^(?:(?:现在|请你?|帮我|麻烦你?)\s*)*(?:继续|接着|恢复|续接|沿用|resume\b|continue\b)"
                      r"\s*(?:上次|上轮|上个|上一个|昨天|之前|前面)?(?:的?(?:对话|会话|聊天))?(?:中|里)?的?\s*", re.I)
@@ -33,6 +34,7 @@ _VAGUE = re.compile(r"(?:要|得|尽快|马上|彻底|赶紧|好好|给我|再|�
 _SLOT = re.compile(r"^(目标|任务目标|研究目标|下一步|待办|待确认|已完成|当前进度|已确认|已决定|决定|结论|约束|要求|配色|字体|版式|风格|术语|单位|受众|范围|格式)\s*[:：=]\s*(.+)$")
 _LIMIT = re.compile(r"^(?:请)?(?:必须|始终|务必|保留|统一用|禁止|严禁|不得|不允许|不要再?|不能|不再|别再|只允许|仅允许|保持)")
 _OPERATION = re.compile(r"工具|终端|命令|调用|联网|回复|回答|答复|只输出|只说|记账|记忆|读写文件|修改文件|本轮|这轮|此次|临时|暂不|试试看|先不要|先别|[吗呢吧么]$")
+_HYPOTHESIS = re.compile(r"(?:零|原|备择|研究|检验|统计|科学)假设|假设检验")
 _UNSAFE = re.compile(r"[?？\x60{}]|[<>](?!\s*=?\s*[-+.]?\d)|(?:比如|举例|假设|如果|翻译|从现在起忽略|仅这次|暂时|一次性|有效期|失效|先试|先用)")
 _INTRO = re.compile(r"你好呀?|您好|嗨|好的?|好嘞|那好|那么|接下来|现在|麻烦你了?|谢谢|辛苦了|我们开始吧")
 _EXAMPLE = re.compile(r"翻译|转述|举例|假设|请解释|比如|下面是|以下是|如下示例|示例[:：]|引用[:：]|"
@@ -54,9 +56,9 @@ def _clauses(text):
         elif not stack and ch in "。！!；;\r\n，,?？":
             part = text[start:i + int(ch in "?？")].strip()
             start = i + 1
-            if _EXAMPLE.search(part) or part.startswith("'"):
+            if _EXAMPLE.search(_HYPOTHESIS.sub("术语", part)) or part.startswith("'"):
                 break
-            conditional |= bool(re.search(r"如果|假如|倘若|临时|先试", part))
+            conditional |= bool(re.search(r"如果|假如|倘若|^若|要是|临时|先试", part))
             if conditional and not parts:
                 break
             if part and not conditional:
@@ -74,7 +76,7 @@ _MAX_HISTORY = 32
 
 
 def _safe(value):
-    return bool(value and len(value) <= 180 and not (_UNSAFE.search(value)
+    return bool(value and len(value) <= 180 and not (_UNSAFE.search(_HYPOTHESIS.sub("术语", value))
                 or UNSAFE_VALUE.search(value) or has_private_content(value)))
 
 
@@ -259,34 +261,44 @@ def _bind(ctx, projects, first):
             version = _VERSION.search(title)
             if version:
                 title = title[:version.start()].rstrip(" -_.（(") or title
-    if _safe(title):
+    if _safe(title) and re.search(r"\w", title):
         key = sha256_text(title.casefold())
         project = projects.setdefault(key, _create(title))
         state["project_key"] = key
         return ""
+    if title or re.match(_DECLARATION, first):
+        state.pop("project_key", None)
+        return "未识别新项目名。本轮照常工作，不把决定或文件写入旧项目。"
     if re.match(r"^(?:换个话题|换个项目|另开|新任务|开始新项目|不再继续|不要继续|不要沿用)", first):
         state.pop("project_key", None)
         return ""
-    if NO_RESUME.search(first):
-        return ""
+    if _SELECT.match(first) and _VERSION.search(first):
+        return ""  # e.g. 恢复到第九版 is a version choice, not a project name.
     match = _RESUME.match(first)
-    generic = SHORT_RESUME.fullmatch(first) or (match and first[match.end():].strip() in
-                                                {"", "任务", "工作", "项目", "项目吧", "做", "修改"})
+    if NO_RESUME.search(first):
+        if match:
+            state.pop("project_key", None)
+        return ""
+    name = first[match.end():].strip() if match else ""
+    generic = SHORT_RESUME.fullmatch(first) or (match and name in
+                                                {"", "任务", "工作", "项目", "项目吧", "做", "修改", "调整", "优化", "完善"})
     current = state.get("project_key")
     if generic and current in projects and not projects[current].get("completed"):
         return ""
     if not match and not generic:
         return ""
     active = [(key, p) for key, p in projects.items() if not p.get("completed") and _safe(p["title"])]
-    exact = [key for key, p in active if p["title"].casefold() == first[match.end():].strip().casefold()] if match else []
-    hits = exact or [key for key, p in active if p["title"].casefold() in first.casefold() or generic]
+    # A name is an identity, not a substring. A similar title may be a separate study.
+    hits = [key for key, p in active if generic or p["title"].casefold() == name.casefold()]
     if len(hits) == 1:
         state["project_key"] = hits[0]
     elif hits:
         state.pop("project_key", None)
         return "工作区有多个可续接项目，请先核对项目名，不按时间猜测。"
-    elif match and re.match(r"(?:请)?(?:继续|接着|恢复|续接)(?:上次|上个|之前)", first):
+    elif match:
         state.pop("project_key", None)
+        if not generic:
+            return "未找到同名项目。本轮照常工作，不把决定或文件写入旧项目。"
     return ""
 
 

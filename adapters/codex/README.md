@@ -1,4 +1,6 @@
-# Context Anchor Lite for Codex
+# Context Anchor Lite for Codex（早期只读版）
+
+新项目请使用独立的 [Codex Context Anchor](https://github.com/li-tao-yao/codex-context-anchor)。新插件自行维护项目决定，不依赖 Engramory。请勿同时加载两个版本。
 
 这是一个可选的项目级只读钩子。它复用当前目录已有的 `.engramory-memory/MEMORY.md`，无需安装 Engramory 或 Antigravity，也不使用其他项目的记忆。普通提示不返回上下文。配置钩子后，每次提交提示仍有一次短 Python 进程的启动开销。
 

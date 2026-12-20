@@ -1511,6 +1511,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(self._cli("status", "--workspace", self.workspace)["workspace_l2_count"], 1)
 
     def test_readonly_engramory_adaptation_skips_escape_and_unindexed_cards(self):
+        self._set_user_config({"read_engramory": True})
         root = self.workspace / ".engramory-memory"
         atomic_write_text(root / "MEMORY.md", "- [labels](labels.md)\n- [oops](../outside.md)\n- [lost](lost.md)")
         atomic_write_text(root / "labels.md", "---\nname: labels\ndescription: 封面字号\n"

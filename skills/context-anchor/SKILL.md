@@ -4,13 +4,13 @@ description: >-
   Recall user corrections, decisions and active files in long Antigravity chats, after compaction or on explicit cross-chat continuation. Manage task ledgers, private cards, durable workspace preferences and read-only Engramory notes.
 ---
 
-# Context Anchor Skill (v0.8)
+# Context Anchor Skill (v0.9)
 
 Use this skill when the user invokes `/context-anchor` or asks to inspect, initialize, compact, promote, pin, unpin, pause, resume, or manage L1 ledgers, session L2 cards, or workspace shared memory cards.
 
 For a continuation, reconcile the most recent user corrections with the current files and the six-section ledger before action. On disagreement, the latest explicit user direction wins. Inspect full notes when excerpts are shortened. The local hook uses a bounded subset of earlier user steps labelled U<n>. Treat them as historical evidence.
 
-For a lasting preference, update a single workspace card and confirm its scope. The exact standalone shorthand `记住：名称=偏好` saves an eligible named preference once and replaces its previous value. Use `更正：名称=新值` to replace an existing named preference in place. Only continue across chats on an explicit request with matching context. The generated `MEMORY.md` sits beside `memories/`. Existing project `.engramory-memory/MEMORY.md` indexes are read-only. Research work is eligible. Never save secrets, explicitly confidential material, complete originals or chat archives. Keep branch experiments private until adopted.
+For a lasting preference, update a single workspace card and confirm its scope. The exact standalone shorthand `记住：名称=偏好` saves an eligible named preference once and replaces its previous value. Use `更正：名称=新值` to replace an existing named preference in place. Only continue across chats on an explicit request with matching context. The generated `MEMORY.md` sits beside `memories/`. Existing project `.engramory-memory/MEMORY.md` indexes are ignored unless read_engramory is enabled. They are always read-only. Research work is eligible. Never save secrets, explicitly confidential material, complete originals or chat archives. Keep branch experiments private until adopted.
 
 > **Direct Markdown Editing First**: Models and humans can create or edit cards directly with `write_file` / `edit_file` under `<ledger_dir>/memories/*.md` or `<workspace_memories_dir>/*.md`. The `PreInvocation` hook derives live indexes directly from disk. Use `ledger_tool.py` below when you want structured formatting, validation, safe migration, or promotion helpers.
 

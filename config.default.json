@@ -2,6 +2,7 @@
   "activation_mode": "adaptive",
   "auto_start": true,
   "project_continuity": true,
+  "read_engramory": false,
   "skip_subagents": true,
   "auto_detect_after_turns": 4,
   "auto_detect_recheck_turns": 4,

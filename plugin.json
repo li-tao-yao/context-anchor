@@ -1,7 +1,7 @@
 {
   "name": "context-anchor",
   "displayName": "Context Anchor",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "Google Antigravity 本地零依赖工作记忆与项目续接插件：跨对话自动找回指定底稿、最新实验版、关键约束、长期偏好与下一步，防压缩失忆与版本串稿。Zero-dependency local working memory and cross-chat project continuity plugin for Google Antigravity.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

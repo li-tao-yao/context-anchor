@@ -2,12 +2,12 @@
 
 # Context Anchor
 
-**面向 Google Antigravity 的本地零依赖工作记忆与跨对话项目续接插件（v0.8.0）**<br/>
+**面向 Google Antigravity 的本地零依赖工作记忆与跨对话项目续接插件（v0.9.0）**<br/>
 *Zero-dependency local working memory and cross-chat project continuity plugin for Google Antigravity.*
 
 **简体中文** · [English](README_EN.md) · [技能说明](skills/context-anchor/SKILL.md) · [常驻记忆协议](rules/AGENTS.md)
 
-`v0.8.0` · `Python 3.9+` · `零外部依赖` · `MIT License`
+`v0.9.0` · `Python 3.9+` · `零外部依赖` · `MIT License`
 
 </div>
 
@@ -22,20 +22,24 @@
 3. **长对话压缩后失忆**：触发上下文压缩（`CHECKPOINT`）后，关键约束和验证进度被揉成模糊概括，容易重复返工或推翻已定结论。
 4. **偏好需要反复嘱咐**：每次都要重复“中文回复、先给结论、保留原图编号”，而重度依赖手工 CLI 命令的记忆工具日常又很难坚持维护。
 
-**Context Anchor v0.8.0** 基于 **纯 Python 标准库 + 本地 JSON / Markdown + Antigravity 原生生命周期 Hook（`PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop`）**，在不往你的项目仓库塞任何垃圾文件的前提下，自动帮你稳稳接住项目版本、长期偏好与会话进度。
+**Context Anchor v0.9.0** 基于 **纯 Python 标准库 + 本地 JSON / Markdown + Antigravity 原生生命周期 Hook（`PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop`）**，在不往你的项目仓库塞任何垃圾文件的前提下，自动帮你稳稳接住项目版本、长期偏好与会话进度。
 
 ---
 
-## 0.8 使用要点
+## 0.9 使用要点
+
+- 除项目名和底稿外，可直接说「色号是 #436A59，核对编号为 QA-308，下一步是核对第七页」。新对话里可问「上次课堂汇报的核对编号是什么？」。同一项目内可用「撤销核对编号」移除单个字段。
+- 「不要查询历史会话」保留当前工作区的项目决定，跳过历史原话和其他会话账本。「不要读取项目记忆」会跳过本轮插件召回和记录。宿主自己的对话历史仍由宿主管理。
+- 重复的项目续接不再发送相同快照，但仍核对源文件变化。压缩、明确复查、决定改变和文件变动均可重新提供信息。Engramory 旧索引只在显式设置 `read_engramory: true` 时启用。
 
 - 普通聊天无需创建账本。多步骤任务、明确纠正、已有工作区编辑或压缩后的续接需求可以触发建账。插件仍维护必要的本地回调状态。已存在的偏好、匹配的卡片和用户明确要求的历史资料仍可按需提供。
 - 已确认的底稿、工作区偏好与会话账本分开管理。未变化的账本不按固定轮数重发。明确要求回查、更新了记录或发生压缩时，可以再次提供必要信息。
 - 例如「帮我接着做课堂汇报，就用讲义_v9.pptx 那版当底稿，配色墨绿，下一步先核对第七页。」在同一工作区另开对话说「继续上次的课堂汇报」。说「就用这版」时若缺少明确文件名或版本号，插件会提示核对，保留原有选择。自然语言匹配采用本地规则，遇到复杂表达可用下方的明确写法。
-- Codex 用户可单独选择仓库里的 [只读适配器](https://github.com/li-tao-yao/context-anchor/tree/main/adapters/codex)。Antigravity 安装器不会改动 Codex。
+- Codex 用户请使用独立的 [Context Anchor Lite](https://github.com/li-tao-yao/codex-context-anchor)。本仓库 adapters/codex 仅保留早期只读适配器，不会自动安装。
 
 ## 日常使用
 
-### 1. 长期项目与多版本续接（v0.8.0 核心能力）
+### 1. 长期项目与多版本续接（v0.9.0 核心能力）
 
 在同一工作区里，用平时说话的方式交代项目名、底稿和要求即可，插件会自动维护 `projects.json` 并核对文件指纹（不超过 16 MiB 用 SHA-256，更大文件仅比较大小和修改时间）：
 
@@ -138,6 +142,7 @@ chmod +x ./scripts/install.sh
 ```json
 {
   "activation_mode": "adaptive",
+  "read_engramory": false,
   "auto_start": true,
   "project_continuity": true,
   "skip_subagents": true,
@@ -160,7 +165,7 @@ chmod +x ./scripts/install.sh
 
 ```text
 context-anchor/
-├── plugin.json                      # Antigravity 插件清单 (v0.8.0)
+├── plugin.json                      # Antigravity 插件清单 (v0.9.0)
 ├── hooks.json                       # PreInvocation / PreToolUse / PostToolUse / Stop 钩子
 ├── config.default.json              # 默认节奏与分离式预算配置
 ├── rules/AGENTS.md                  # 常驻工作记忆协议
@@ -175,6 +180,7 @@ context-anchor/
 │   ├── ledger_tool.py               # 账本/卡片管理、promote、check 与 pin/unpin CLI
 │   ├── install.ps1 / install.sh     # 跨平台安全安装与卸载脚本
 └── tests/
+    ├── test_project_recall.py       # 跨会话提问、撤销与项目快照去重
     ├── test_adaptive.py             # 口语选择、按需启动与重复回调
     ├── test_codex_lite.py           # 可选 Codex 适配器
     ├── test_context_anchor.py       # 核心账本、Hook 与压缩重锚回归测试
@@ -201,6 +207,7 @@ agy plugin validate --strict .
 
 ## 版本记录
 
+- **v0.9.0**：增加中文直接提问、字段更正与撤销，缩短项目续接消息，修复重复快照与试用意见误记。旧外部索引改为显式启用。
 - **v0.8.0**：按需启动账本，支持口语指定项目和底稿，减少重复注入。新增可选的 Codex 只读适配器。
 - **v0.7.0**：新增跨对话项目续接（`projects.json`）、用户指定底稿与最近实验版分离、文件 SHA-256 指纹校验、自然中文引号/不等式/寒暄兼容、自动推断项与正式项目无缝合并，并开放科研目录。
 - **v0.6.x**：支持多项偏好自动拆分、命名偏好撤销、多目录组合独立隔离、转录延迟去重与到期过滤。

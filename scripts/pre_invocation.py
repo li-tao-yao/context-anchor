@@ -21,6 +21,10 @@ from common import (
 )
 
 
+_NO_RECALL = re.compile(
+    r"(?:不要|禁止|别|不用|勿|不准|不)(?:再|去|自动)?(?:查询|查阅|读取|查|读|访问|搜索|使用|用|参考|加载|调用|调取|借助|启用|利用|检索|恢复)"
+    r"(?:任何|之前的|上次的?|其他|旧的?|过去的|历史|本地|项目|长期|工作区)*(?:记忆|笔记|账本)|跳过记忆|禁用记忆|关闭记忆|"
+    r"\b(?:do not|don't|never)\s+(?:use|read|load|recall)\s+(?:(?:stored|old|any|project) )?(?:memor(?:y|ies)|notes)\b", re.I)
 _SMALL_TALK = re.compile(r"(?:/plan\s+)?(?:你好呀?|您好|在吗|嗨|谢谢你?|多谢|收到|hello|hi|thanks)"
                          r"[!！。,.，?？\s]*", re.I)
 _WORK = re.compile(
@@ -38,6 +42,12 @@ def wants_ledger(ctx, prompt, compacted):
     if has_private_content(prompt) or EXACT_REPLY.search(prompt) or ctx.forked:
         return False
     if ctx.state.get("project_key") or re.search(r"项目[：:]|底稿", prompt):
+        return False
+    # A first-turn correction may target a named project without a ledger.
+    # continuity.prepare verifies the exact name and baseline separately.
+    if (ctx.config["project_continuity"] and ctx.ws_mem_dir
+            and (ctx.ws_mem_dir.parent / "projects.json").is_file()
+            and re.search(r"继续|接着|续接|上次|上回|还记得|回到|之前|昨日|昨天|\bresume\b", prompt, re.I)):
         return False
     correction = (ctx.transcript["input_ready"] and CORRECTION.search(prompt)
                   and not re.search(r"确认进度|记住|项目[：:]|底稿|[?？]", prompt))
@@ -95,6 +105,10 @@ def process(ctx: HookContext):
         for marker in ("suppress_stop_turn", "saved_preference_turn"):
             if state.get(marker) == ctx.turn:
                 state.pop(marker)
+    no_history = bool(continuity.NO_HISTORY.search(prompt))
+    if _NO_RECALL.search(prompt):
+        state.update(memory_read_only=True, project_tracking_turn=0, suppress_stop_turn=ctx.turn)
+        return {}
     private_prompt = has_private_content(prompt)
     read_only = bool(refused or excludes_memory(prompt) or unconfirmed_preference(prompt, info))
     if fresh or refused or "memory_read_only" not in state:
@@ -247,22 +261,22 @@ def process(ctx: HookContext):
         if hint:
             triggers.append("preference_hint")
             evidence.insert(0, hint)
-        elif correction and fresh and not read_only and not private_prompt:
+        elif correction and fresh and not managed and not read_only and not private_prompt:
             triggers.append("correction")
             evidence.append("本轮含更正或硬约束。以最新用户原话为准，检查同类项，替换账本中的冲突旧值。"
                             "只有可复用的非保密偏好才更新同名工作区卡片。")
-        if not managed and (full or compacted or recall_turn or correction):
+        if not no_history and not managed and (full or compacted or recall_turn or correction):
             history = prior_requests(info, prompt, full or compacted, workspace, ctx.ws_mem_dir)
             if history:
                 if not triggers:
                     triggers.append("recall")
                 evidence.append(history)
-        previous = previous_ledger(ctx, prompt) if fresh and not managed else ""
+        previous = previous_ledger(ctx, prompt) if fresh and not managed and not no_history else ""
         if previous:
             triggers.append("resume_candidate")
             evidence.append(previous)
     external, warnings = ([], [])
-    if ctx.ws_mem_dir and not ctx.workspace_key.startswith("__workspace_set__-"):
+    if cfg["read_engramory"] and ctx.ws_mem_dir and not ctx.workspace_key.startswith("__workspace_set__-"):
         try:
             external, warnings = read_engramory(ctx.workspace_key)
         except (OSError, ValueError):
@@ -293,7 +307,7 @@ def process(ctx: HookContext):
                 notes.append(f"No {scope} memory cards remain.")
     if cfg["l2_keyword_hints"] and prompt and not private_prompt:
         cards = session + workspace + external
-        background = recall_context(prompt, info, "" if private_core else core)
+        background = "" if no_history else recall_context(prompt, info, "" if private_core else core)
         matched = match_l2_memories(cards, prompt, cfg["l2_max_hint_matches"], background)
         matched = related_cards(cards, prompt + " " + background, matched, cfg["l2_max_hint_matches"])
         # Stable across turns, but allow explicit requests, changed cards and
@@ -321,7 +335,9 @@ def process(ctx: HookContext):
         else:
             notes.append("Keep /btw exploration read-only unless the user requests edits or promotes the branch.")
     lines = [f"[context-anchor | mode={mode} | triggers={','.join(triggers)} | path={ledger or ''}]"]
-    if ctx.ws_mem_dir:
+    if adaptive and project and not ledger and not workspace and not session and not external and not saved:
+        lines = ["[context-anchor | triggers=project_resume]"]
+    elif ctx.ws_mem_dir:
         lines.append(f"workspace_memories_dir={ctx.ws_mem_dir} (durable project, feedback, user and reference cards)")
     if session and (full or session_changed or compacted):
         notes.append(f"Session card paths are relative to {source.parent}.")

@@ -2,12 +2,12 @@
 
 # Context Anchor
 
-**Zero-Dependency Local Working Memory & Cross-Chat Project Continuity for Google Antigravity (v0.8.0)**<br/>
+**Zero-Dependency Local Working Memory & Cross-Chat Project Continuity for Google Antigravity (v0.9.0)**<br/>
 *Keep user-selected baselines, latest drafts, hard constraints, preferences, and next steps intact across chats and compaction.*
 
 [简体中文](README.md) · **English** · [Skill Guide](skills/context-anchor/SKILL.md) · [Memory Protocol](rules/AGENTS.md)
 
-`v0.8.0` · `Python 3.9+` · `Zero Dependencies` · `MIT License`
+`v0.9.0` · `Python 3.9+` · `Zero Dependencies` · `MIT License`
 
 </div>
 
@@ -22,17 +22,19 @@ Long-running research manuscripts, presentations, and engineering tasks that spa
 3. **Compaction amnesia**: After context compaction (`CHECKPOINT`), concrete progress and hard red lines collapse into vague summaries.
 4. **Repeated preferences**: Repeating output language, conciseness, or formatting rules every chat wastes time.
 
-**Context Anchor v0.8.0** uses **pure Python standard library + local JSON/Markdown + native Antigravity lifecycle hooks (`PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`)** to maintain verifiable local continuity without cluttering your Git repositories.
+**Context Anchor v0.9.0** uses **pure Python standard library + local JSON/Markdown + native Antigravity lifecycle hooks (`PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`)** to maintain verifiable local continuity without cluttering your Git repositories.
 
 ---
 
-## Version 0.8 defaults
+## Version 0.9 defaults
 
 The default adaptive mode skips blank ledgers for casual chats and stops periodic replay of unchanged content. Multi-step work, corrections, edits and post-checkpoint continuation can start a ledger. Project snapshots and workspace preferences work independently. Hooks still keep local callback bookkeeping. Use "activation_mode": "eager" for first-turn creation and periodic reminders. Setting "auto_start": false only turns off automatic ledger creation. Set "project_continuity": false to disable project tracking separately.
 
 For example, say “帮我接着做课堂汇报，就用讲义_v9.pptx 那版当底稿，配色墨绿，下一步先核对第七页。” Then use “继续上次的课堂汇报” in a new conversation in the same folder set. Ambiguous references require confirmation. These are local parsing rules. Use the explicit forms below for complex instructions.
 
-The [optional read-only Codex adapter](https://github.com/li-tao-yao/context-anchor/tree/main/adapters/codex) is independent. The Antigravity installer does not change Codex settings.
+Ask about a named project directly, for example “上次课堂汇报的核对编号是什么？” Use “撤销核对编号” to withdraw a single field. Unchanged snapshots are suppressed on repeated resumes, while changed files and checkpoints trigger fresh verification. “不要查询历史会话” skips prior chat excerpts and ledger lookup. “不要读取项目记忆” skips plugin recall and capture for that turn.
+
+[Context Anchor Lite for Codex](https://github.com/li-tao-yao/codex-context-anchor) is now an independent plugin. The older adapter remains available for compatibility. The Antigravity installer does not change Codex settings.
 
 ## Everyday Usage
 
@@ -79,7 +81,7 @@ flowchart LR
 
 ### Key Engineering Properties
 
-- **Zero repo pollution & multi-folder isolation**: Shared workspace memory lives under `~/.gemini/antigravity/plugin_data/context-anchor/workspaces/<slug-hash>/`. Multi-folder workspaces use an isolated store per exact folder set. Existing `.engramory-memory/MEMORY.md` indexes are supported read-only.
+- **Zero repo pollution & multi-folder isolation**: Shared workspace memory lives under `~/.gemini/antigravity/plugin_data/context-anchor/workspaces/<slug-hash>/`. Multi-folder workspaces use an isolated store per exact folder set. Existing `.engramory-memory/MEMORY.md` indexes are disabled by default. Enable read-only access explicitly with "read_engramory": true.
 - **Decoupled capacity budgets**: L1 body (`≤ 140 lines / 5500 chars / 16 KB`), live index (`≤ 30 entries / 2500 chars`), L2 cards (`≤ 200 lines / 8000 chars`, 0 tokens until recalled), and total per-turn injection (`≤ 9000 chars`) are budgeted independently.
 - **Anti-echo & `/btw` fork isolation**: `PostToolUse` hashes self-writes so the ledger is never echoed back in the same turn; `/btw` branches isolate copied memory so experiments never pollute the main thread.
 

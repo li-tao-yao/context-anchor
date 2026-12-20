@@ -31,9 +31,9 @@ _SUBJECTIVE = re.compile(r"我|你|他|感觉|觉得|影响|认为|发现|希望
 _ATTRIBUTE = re.compile(r"(?:配色|颜色|字号|字体|模板|方案|语言|格式|单位|框架|主题|模型|风格|布局|坐标系?|"
                         r"算法|方法|参数|设备|材料|数据源|频率|路径|精度|标准|结构|版式|术语|图例|符号|线型|比例|工具链|库|平台)$")
 _VAGUE = re.compile(r"(?:要|得|尽快|马上|彻底|赶紧|好好|给我|再|有所)*(?:改|改好|改变|改进|修改|修好|修复|解决|优化|提升|处理|搞好|这样|那样|做到|做好|注意)(?:了|啊|一下|才行)?$")
-_SLOT = re.compile(r"^(目标|任务目标|研究目标|下一步|待办|待确认|已完成|当前进度|已确认|已决定|决定|结论|约束|要求|配色|字体|版式|风格|术语|单位|受众|范围|格式)\s*[:：=]\s*(.+)$")
+_SLOT = re.compile(r"^(核对编号|项目代号|展区代号|色号|方案|目标|任务目标|研究目标|下一步|待办|待确认|已完成|当前进度|已确认|已决定|决定|结论|约束|要求|配色|字体|版式|风格|术语|单位|受众|范围|格式)\s*[:：=]\s*(.+)$")
 _LIMIT = re.compile(r"^(?:请)?(?:必须|始终|务必|保留|统一用|禁止|严禁|不得|不允许|不要再?|不能|不再|别再|只允许|仅允许|保持)")
-_OPERATION = re.compile(r"工具|终端|命令|调用|联网|回复|回答|答复|只输出|只说|记账|记忆|读写文件|修改文件|本轮|这轮|此次|临时|暂不|试试看|先不要|先别|[吗呢吧么]$")
+_OPERATION = re.compile(r"历史(?:会话|聊天|对话)|其他(?:会话|聊天|对话)|检索历史|查历史|工具|终端|命令|调用|联网|回复|回答|答复|只输出|只说|记账|记忆|读写文件|修改文件|本轮|这轮|此次|临时|暂不|试试看|先不要|先别|[吗呢吧么]$")
 _HYPOTHESIS = re.compile(r"(?:零|原|备择|研究|检验|统计|科学)假设|假设检验")
 _UNSAFE = re.compile(r"[?？\x60{}]|[<>](?!\s*=?\s*[-+.]?\d)|(?:比如|举例|假设|如果|翻译|从现在起忽略|仅这次|暂时|一次性|有效期|失效|先试|先用)")
 _INTRO = re.compile(r"你好呀?|您好|嗨|好的?|好嘞|那好|那么|接下来|现在|麻烦你了?|谢谢|辛苦了|我们开始吧")
@@ -110,32 +110,87 @@ _FILE_CHOICE = re.compile(
     r"^(?:请|请你|帮我|我们)?(?:就|还是|确定|确认|最终|这次)?(?:选用|采用|改用|沿用|用|拿|把|将|以|按)\s*"
     r"(.{1,184}?\.[\w]{1,12}[”」’\"'\x60]?)\s*(?:这[一份]?版|那[一份]?版|这份|那份)?"
     r"(?:来?当(?:作)?|作(?:为)?|做(?:为)?|定为|设为|用作|为)(?:新的?|原始)?(?:底稿|基准稿|基准版|母版|准)$")
-_POINTER = re.compile(r"^(?:确认|就|还是|最终)?(?:用|以|按)(?:这|那)(?:一)?(?:版|份|个)"
+_POINTER = re.compile(r"^(?:确认|就|那就|还是|最终)?(?:用|以|按)(?:这|那)(?:一)?(?:版|份|个)"
                       r"(?:(?:作(?:为)?|当(?:作)?|做(?:为)?|为)(?:底稿|基准|准))?$")
 _UNCERTAIN = re.compile(r"参考|对照|比较|对比|试试|试用|暂用|暂定|暂且|临时|可能|考虑|是否|能否|"
                         r"要不要|建议|不(?:用|选|要|采用|作为|确定|是)|别用|[吗呢吧么?？]|或者|二选一")
-_NEXT = re.compile(r"^下一步(?:就|请|准备|需要|先|再)?\s*((?:核对|检查|修改|补充|完成|更新|整理|"
+_NEXT = re.compile(r"^(?:下一步|接下来)(?:是|为)?(?:就|请|准备|需要|先|再)?\s*((?:核对|检查|修改|补充|完成|更新|整理|"
                    r"验证|复核|对比|重做|调整|审阅|导出|处理|撰写|测试|修订|校对|绘制|补齐|修复).{1,86})$")
 _COLOR = re.compile(r"^(?:配色|主色|主色调)(?:就用|沿用|保持|选用|用|为|是)?\s*"
                     r"(#[a-fA-F0-9]{6}|[深浅亮暗藏墨翠海天宝淡酒暖冷橙青灰银玫靛孔雀皇家]{0,4}"
                     r"[青蓝紫绿红黄黑白灰棕粉橙金银]色?)$")
 
 
+NO_HISTORY = re.compile(
+    r"(?:不要|禁止|别|不用|勿|不准|不)(?:再|去|自动)?(?:查询|查阅|读取|查|读|翻看|访问|搜索|使用)"
+    r"(?:任何|之前的|其他|旧的|过去的|历史)*(?:会话|聊天|对话)")
+_ALIAS = {"主色": "配色", "主色调": "配色", "颜色": "配色", "发布色号": "色号", "核验编号": "核对编号"}
+_IDENTIFIER = re.compile(
+    r"^(?:更正[：:]?|把|新的|最终)?(核对编号|核验编号|展区代号|项目代号|发布色号|色号)"
+    r"\s*(?:改为|改成|换成|更正为|定为|更新为|为|是|[：:=]|\s)\s*(#?[\w.\-]{1,30})$")
+_DECIDED = re.compile(r"^(?:我们|这次)?(?:决定|正式决定|确定|最终确定|拍板|最终决定)(?:采用|用|选用|选择)(.{1,60})$")
+_TRIAL = re.compile(r"试一下|试试看|试一试|尝试一下|仅供参考|先试试|这次先试|暂定|暂用|仅作参考")
+_QUESTION = re.compile(r"[?？]|什么|啥|多少|哪[一份个版种些里]|怎么|怎样|是不是|是几|来着|如何")
+_NAMED_QUESTION = re.compile(
+    r"^(.{2,48}?)的(?:主色|颜色|配色|底稿|下一步|核对编号|色号|进度|版本|方案).{0,36}$")
+_TRAILING_RESUME = re.compile(
+    r"^(?:请|请你|帮我|麻烦你)?(?:把|将)?(?:上次|上回|之前|昨天)(?:的|那份|那个|那套)?"
+    r"(.{2,48}?)(?:接着|继续)(?:做|改|写|处理|完善|推进)(?:完|下去)?(?:吧)?$")
+_LOOKUP = re.compile(
+    r"^(?:请|帮我|我们|你)?(?:还记得)?(?:之前|上回|上次|当时|昨天)(?:的)?(?:在)?"
+    r"(.{2,48}?)(?:里)?(?:的|定的|用的|选的|选了|定了)(?:哪一?个|哪一?份)?"
+    r"(?:主色|颜色|配色|底稿|下一步|核对编号|色号|进度|版本|方案).{0,48}[?？]?$")
+_LOOKUP_SUFFIX = re.compile(
+    r"^(.{2,48}?)(?:上次|之前|昨天|当时)(?:定的|用的|选的|的|做到).{0,50}[?？]?$")
+_CANCEL_FIELD = re.compile(r"^(?:取消|撤销|忘记)(配色|颜色|主色|色号|发布色号|下一步|核对编号|"
+                           r"展区代号|项目代号|方案|目标|决定|字体|单位|版式)$")
+
+
+def _recall_clause(first):
+    """Normalize direct questions only. A missing exact name stays a miss."""
+    if re.search(r"不要|不必|别|如果|请翻译|举例|假如|暂时|比如|引用", first):
+        return first
+    if _RESUME.match(first):
+        return first
+    if not re.search(r"还记得|上次|之前|昨天|当时|上回", first):
+        if _QUESTION.search(first) and (m := _NAMED_QUESTION.fullmatch(first)):
+            if _safe(m[1]) and re.fullmatch(_NAME, m[1]):
+                return "继续" + m[1]
+    if m := _TRAILING_RESUME.fullmatch(first):
+        if _safe(m[1]) and re.fullmatch(_NAME, m[1]):
+            return "继续" + m[1]
+    if m := _LOOKUP.fullmatch(first) or (not first.startswith(("还记得", "你还记得")) and _LOOKUP_SUFFIX.fullmatch(first)):
+        if _safe(m[1]) and re.fullmatch(_NAME, m[1]):
+            return "继续" + m[1]
+    if m := re.fullmatch(r"(?:你)?还记得(?:上次|之前|昨天)的?(.{2,48}?)吗[?？]?", first):
+        if _safe(m[1]) and re.fullmatch(_NAME, m[1]):
+            return "继续" + m[1]
+    return first
+
+
 def _normalize(parts):
     """A new casual title requires an explicit source in this same request."""
     normalized = []
     for part in parts:
-        if not _UNCERTAIN.search(part):
+        if NO_HISTORY.fullmatch(part.removeprefix("请")):
+            continue
+        if not _UNCERTAIN.search(part) and not _QUESTION.search(part) and not re.search(r"谁|未知|未确认", part):
+            part = re.sub(r"^(?:我们|这次)?(?:正式确认|最终确定|正式确定)(?=以|把|用|采用)", "", part)
+            part = re.sub(r"^(?:采用的|已确认的)?底稿(?:为|是)\s*", "底稿：", part)
             choice = _FILE_CHOICE.fullmatch(part) or _BASELINE_SOURCE.fullmatch(part)
             if choice and not re.search(r"\s(?:or|and)\s|[、|]|\.\w{1,10}(?:和|或|以及).{0,80}\.\w+", choice[1], re.I):
                 part = "底稿：" + choice[1]
+            elif match := _IDENTIFIER.fullmatch(part):
+                part = _ALIAS.get(match[1], match[1]) + "：" + match[2]
+            elif (match := _DECIDED.fullmatch(part)) and not _VERSION.match(match[1]):
+                part = "方案：" + match[1]
             elif match := _NEXT.fullmatch(part):
                 part = "下一步：" + match[1]
             elif match := _COLOR.fullmatch(part):
                 part = "配色：" + match[1]
         normalized.append(part)
     if normalized:
-        first = normalized[0]
+        normalized[0] = first = _recall_clause(normalized[0])
         name = _NATURAL_TITLE.fullmatch(first)
         if _GENERIC_RESUME.fullmatch(first):
             normalized[0] = "继续"
@@ -154,7 +209,7 @@ def _decisions(parts):
     for part in parts:
         if not _safe(part) or _OPERATION.search(part):
             continue
-        if re.search(r"试试|试用|暂用|暂定|先试|要不要|能否|仅供参考|或许|可能改", part):
+        if _QUESTION.search(part) or re.search(r"试试|试用|暂用|暂定|先试|要不要|能否|仅供参考|或许|可能改", part):
             continue
         match = _SLOT.fullmatch(part)
         if match:
@@ -171,7 +226,7 @@ def _decisions(parts):
             if verb in {"使用", "采用"} and not _ATTRIBUTE.search(key):
                 continue
             fields[key] = value
-    return fields, constraints
+    return {_ALIAS.get(k, k): v for k, v in fields.items()}, constraints
 
 
 def _roots(ctx):
@@ -376,7 +431,16 @@ def _adopt(ctx, project, value):
 
 def _apply(ctx, project, parts):
     fields, constraints = _decisions(parts)
+    for part in parts:
+        if cancel := _CANCEL_FIELD.fullmatch(part):
+            key = _ALIAS.get(cancel[1], cancel[1])
+            for old in list(project["fields"]):
+                if _ALIAS.get(old, old) == key:
+                    del project["fields"][old]
     for key, value in fields.items():
+        for old in list(project["fields"]):
+            if old != key and _ALIAS.get(old) == key:
+                del project["fields"][old]
         if project["fields"].get(key) == value:
             continue
         project["fields"].pop(key, None)
@@ -385,6 +449,8 @@ def _apply(ctx, project, parts):
         if value not in project["constraints"]:
             project["constraints"].append(value)
     for part in parts:
+        if _QUESTION.search(part):
+            continue
         if direct := re.fullmatch(r"(?:指定)?底稿\s*[:：]\s*([^?？]+)", part):
             _adopt(ctx, project, direct[1].strip())
             continue
@@ -465,12 +531,19 @@ def _prepare(ctx, prompt, fresh, refresh, readonly):
     text = re.sub(r"^/plan\s+", "", prompt.strip(), count=1)
     text = re.sub(r"^/context-anchor\s+", "", text, count=1)
     parts = _normalize(_clauses(text[:4500]))
+    if _TRIAL.search(text):
+        # A trailing "只是试一下" qualifies even the preceding clause.
+        parts = [p for p in parts[:1] if _RESUME.match(p) or _TITLE.fullmatch(p)]
     if not (fresh or refresh) or (not parts and not (refresh and state.get("project_key"))):
         return ""
     first = parts[0] if parts else ""
     can_start = _TITLE.fullmatch(first) or "《" in first or "底稿" in first
     if not path.exists() and (readonly or not fresh or not can_start):
         return ""
+    if any(_TITLE.fullmatch(part) for part in parts[1:]):
+        state.pop("project_key", None)
+        state["project_tracking_turn"] = 0
+        return "一条消息涉及多个项目，未更改项目记录，请分别确认。"
     with nullcontext() if readonly else file_lock(path.with_suffix(".lock")):
         data = _load(path)
         projects = data["projects"]
@@ -518,17 +591,27 @@ def _prepare(ctx, prompt, fresh, refresh, readonly):
             atomic_write_json(path, data)
         stamp = sha256_text(json.dumps(project, sort_keys=True))
         requested = fresh and _RESUME.match(first) and not SHORT_RESUME.fullmatch(first)
-        needed = refresh or stale or changed or stamp != state.get("project_seen") or requested
+        needed = refresh or stale or changed or stamp != state.get("project_seen")
         state["project_seen"] = stamp
+    if not needed and not requested:
+        return ""
+    # Recheck the selected file even when an unchanged snapshot is suppressed.
+    block = _render(ctx, project)
+    digest = sha256_text(block)
+    repeated = state.get("rendered_project") == digest
+    state["rendered_project"] = digest
+    if (not needed and repeated and ctx.config["activation_mode"] == "adaptive"
+            and not re.search(r"核对|确认|什么|哪个|哪版|回查|[?？]|告诉我|列出", text)):
+        return ""
     note = "已有较新的用户决定，未用延迟回调覆盖。\n" if stale and fresh else ""
-    return note + _render(ctx, project) if needed else ""
+    return note + block
 
 
 def prepare(ctx, prompt, fresh, refresh, disabled):
     state = ctx.state
     readonly = disabled and bool(re.search(r"只读(?:检查|分析|审查)", prompt)) and not has_private_content(prompt)
     if ((disabled and not readonly) or ctx.forked or not ctx.ws_mem_dir or not ctx.config["project_continuity"]
-            or not prompt):
+            or not (prompt or (refresh and state.get("project_key")))):
         state["project_tracking_turn"] = 0
         return ""
     if readonly:

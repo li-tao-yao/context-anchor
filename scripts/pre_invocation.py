@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import continuity
 from datetime import datetime, timezone
 from pathlib import Path
 
-from recall import (CONTINUE, CORRECTION, EXACT_REPLY, NO_RESUME, bounded_message, card_evidence,
+from recall import (CONTINUE, CORRECTION, EXACT_REPLY, NO_RESUME, SHORT_RESUME, bounded_message, card_evidence,
                     preference_hint, previous_ledger, prior_requests, read_engramory, related_cards,
                     remember_preference, unconfirmed_preference, workspace_brief)
 
@@ -20,7 +21,33 @@ from common import (
 )
 
 
-def open_ledger(ctx: HookContext, triggers: list[str], *, allow_parent=True):
+_SMALL_TALK = re.compile(r"(?:/plan\s+)?(?:你好呀?|您好|在吗|嗨|谢谢你?|多谢|收到|hello|hi|thanks)"
+                         r"[!！。,.，?？\s]*", re.I)
+_WORK = re.compile(
+    r"分阶段|分步(?:实现|执行|完成)|长期(?:任务|项目)|里程碑|任务交接|进度交接|交接清单|"
+    r"(?:先|第一步).{2,100}(?:再|第二步).{2,100}(?:最后|然后|完成后|第三步)|"
+    r"\b(?:multi[- ]step|milestones?|handoff)\b", re.I)
+
+
+def wants_ledger(ctx, prompt, compacted):
+    """Project snapshots and preferences do not require a session ledger."""
+    if not ctx.config["auto_start"]:
+        return False
+    if ctx.config["activation_mode"] == "eager":
+        return True
+    if has_private_content(prompt) or EXACT_REPLY.search(prompt) or ctx.forked:
+        return False
+    if ctx.state.get("project_key") or re.search(r"项目[：:]|底稿", prompt):
+        return False
+    correction = (ctx.transcript["input_ready"] and CORRECTION.search(prompt)
+                  and not re.search(r"确认进度|记住|项目[：:]|底稿|[?？]", prompt))
+    return bool(correction or ctx.state.get("workspace_edits_since_ledger_update", 0) >= 2 or
+                (ctx.transcript["input_ready"] and _WORK.search(prompt[:1200])) or
+                (compacted and (ctx.state.get("last_workspace_edit_turn") or
+                                (ctx.turn > 1 and CONTINUE.search(prompt)))))
+
+
+def open_ledger(ctx: HookContext, triggers: list[str], *, create, allow_parent=True):
     active, mode = ctx.active()
     if active or ctx.session is None:
         return active, mode
@@ -42,7 +69,7 @@ def open_ledger(ctx: HookContext, triggers: list[str], *, allow_parent=True):
                 copy_ledger_on_fork(Path(parent["ledgerPath"]), ctx.session, parent["conversationId"])
                 triggers.append("inherited")
                 return ctx.session, "session"
-    if ctx.config["auto_start"]:
+    if create:
         atomic_write_text(ctx.session, DEFAULT_LEDGER_TEMPLATE)
         triggers.append("initialized")
         return ctx.session, "session"
@@ -76,7 +103,11 @@ def process(ctx: HookContext):
             state["suppress_stop_turn"] = ctx.turn
     else:
         read_only = bool(state.get("memory_read_only") or read_only)
-    ledger, mode = ctx.active() if read_only else open_ledger(ctx, triggers, allow_parent=not NO_RESUME.search(prompt))
+    adaptive = cfg["activation_mode"] != "eager"
+    cp = info["checkpoint_count"]
+    compacted = cp > state.get("last_checkpoint_count", 0) or info["max_checkpoint_step"] > state.get("last_checkpoint_step", -1)
+    ledger, mode = ctx.active() if read_only else open_ledger(
+        ctx, triggers, create=wants_ledger(ctx, prompt, compacted), allow_parent=not NO_RESUME.search(prompt))
     raw = ledger.read_bytes() if ledger else b""
     text = raw.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
     core = strip_l2_index(text)
@@ -96,11 +127,19 @@ def process(ctx: HookContext):
         state["project_tracking_turn"] = 0
         return {}
 
+    if (adaptive and not ledger and not compacted and not read_only and not ctx.forked
+            and not state.get("project_key") and _SMALL_TALK.fullmatch(prompt.strip())):
+        # Preserve pending fingerprints for the first substantive turn.
+        state["project_tracking_turn"] = 0
+        return {}
+
     saved = remember_preference(ctx, prompt) if fresh and not read_only else None
     if saved:
         triggers.append(saved[0])
         read_only = read_only or bool(state.get("memory_read_only"))
-    session_dir = resolve_memories_dir(ledger) if ledger else None
+    # Standalone session cards can predate the first real ledger.
+    source = ledger or ctx.session
+    session_dir = resolve_memories_dir(source) if source else None
     session = scan_memories_dir(session_dir)
     workspace = scan_memories_dir(ctx.ws_mem_dir)
     for scope, cards in (("session", session), ("workspace", workspace)):
@@ -109,12 +148,11 @@ def process(ctx: HookContext):
     session_hash, ws_hash = cards_fingerprint(session), cards_fingerprint(workspace)
     session_changed = session_hash != state.get("session_cards_hash", cards_fingerprint([]))
     ws_changed = ws_hash != state.get("ws_cards_hash", cards_fingerprint([]))
-    if not read_only and ctx.ws_mem_dir and (ws_changed or not (ctx.ws_mem_dir.parent / "workspace.json").is_file()
-                           or not (ctx.ws_mem_dir.parent / "MEMORY.md").is_file()):
+    if not read_only and ctx.ws_mem_dir and (ledger or ctx.ws_mem_dir.is_dir() or ws_changed) and (
+            ws_changed or not (ctx.ws_mem_dir.parent / "workspace.json").is_file()
+            or not (ctx.ws_mem_dir.parent / "MEMORY.md").is_file()):
         touch_workspace(ctx.ws_mem_dir, ctx.workspace_key)
     state.update(session_cards_hash=session_hash, ws_cards_hash=ws_hash)
-    cp = info["checkpoint_count"]
-    compacted = cp > state.get("last_checkpoint_count", 0) or info["max_checkpoint_step"] > state.get("last_checkpoint_step", -1)
     notes, evidence = [], []
     if saved:
         evidence.append(saved[1])
@@ -132,13 +170,14 @@ def process(ctx: HookContext):
             recorded = state.get("last_self_write_turn") == ctx.turn
             same_write = recorded and state.get("last_self_write_hash") == digest
             fallback = (unobserved > 0 and int(ctx.payload.get("invocationNum") or 0) > 0
-                        and state.get("last_injected_turn") == ctx.turn
+                        and (state.get("last_injected_turn") == ctx.turn or state.get("ledger_mode") == "inactive")
                         and info["current_turn_has_ledger_write"] and not compacted)
-            if not moved and (same_write or fallback):
+            if (not moved or state.get("ledger_mode") == "inactive") and (same_write or fallback):
                 state.update(last_ledger_update_turn=ctx.turn, last_injected_turn=ctx.turn,
                              workspace_edits_since_ledger_update=0, ledger_updated_after_checkpoint=True)
             else:
-                triggers.append("changed")
+                if not (adaptive and template and moved and "initialized" not in triggers):
+                    triggers.append("changed")
                 if not moved:
                     state.update(last_ledger_update_turn=ctx.turn, workspace_edits_since_ledger_update=0,
                                  ledger_updated_after_checkpoint=True)
@@ -147,14 +186,14 @@ def process(ctx: HookContext):
             state.update(last_injected_hash=digest, last_self_write_hash=None, ledger_path=str(ledger),
                          ledger_mode=mode, workspace_key=ctx.workspace_key)
         ctx.record_writes(fallback=unobserved)
-        if compacted:
+        if compacted and (not adaptive or not template or session or workspace or "initialized" in triggers):
             triggers.append("compacted")
             state["ledger_updated_after_checkpoint"] = False
             notes.append("Post-compaction memory sync: verify task progress and the confirmed baseline once. "
                          "Update the ledger or relevant cards if the checkpoint missed a durable change.")
         last = state.get("last_injected_turn", 0)
         review = max(state.get("last_review_turn", 0), state.get("last_ledger_update_turn", 0))
-        if last and (ctx.turn - last >= cfg["reanchor_every_turns"]
+        if not adaptive and last and (ctx.turn - last >= cfg["reanchor_every_turns"]
                      or ctx.turn - review >= cfg["checkpoint_review_every_turns"]):
             triggers.append("reanchor")
             state["last_review_turn"] = ctx.turn
@@ -175,11 +214,13 @@ def process(ctx: HookContext):
                              f"{metrics['bytes']} bytes). Compact L1 and move detail to memories/*.md.")
     else:
         state.update(ledger_path=None, ledger_mode="inactive")
-        if compacted and workspace:
+        if compacted and (workspace or session):
             triggers.append("compacted")
+            notes.append("Post-compaction memory sync: verify relevant cards against current instructions.")
         last = state.get("last_auto_detect_turn", 0)
         target = ctx.session or ctx.project
-        if (not read_only and target and ctx.turn > cfg["auto_detect_after_turns"]
+        if (not read_only and target and not adaptive
+                and ctx.turn > cfg["auto_detect_after_turns"]
                 and (not last or ctx.turn - last >= cfg["auto_detect_recheck_turns"])):
             triggers.append("auto-detect")
             notes.append(f"[auto-detect | turn={ctx.turn}] If durable constraints, decisions or multi-step work "
@@ -187,15 +228,16 @@ def process(ctx: HookContext):
             state["last_auto_detect_turn"] = ctx.turn
 
     state.update(last_checkpoint_count=cp, last_checkpoint_step=info["max_checkpoint_step"])
-    project = continuity.prepare(ctx, prompt, fresh, full or compacted, read_only or private_prompt or private_core)
+    refresh = compacted or "inherited" in triggers or (full and not adaptive)
+    project = continuity.prepare(ctx, prompt, fresh, refresh, read_only or private_prompt or private_core)
     if project:
         triggers.append("project_resume")
     managed = bool(project or (continuity.tracking(ctx) and state.get("project_key")))
-    if full or compacted or ws_changed or (new_request and recall_turn):
+    if full or compacted or ws_changed or (new_request and (recall_turn or SHORT_RESUME.fullmatch(prompt))):
         brief = workspace_brief(workspace, prompt, resume=not managed and not ctx.forked and (not ledger or template))
         if brief:
             evidence.append(brief)
-            if not triggers and recall_turn:
+            if not triggers and (recall_turn or SHORT_RESUME.fullmatch(prompt)):
                 triggers.append("recall")
     if new_request or compacted:
         state["last_recall_turn"] = ctx.turn
@@ -227,7 +269,7 @@ def process(ctx: HookContext):
             warnings = ["Engramory index unavailable"]
     external_hash = cards_fingerprint(external)
     external_changed = external_hash != state.get("engramory_hash", cards_fingerprint([]))
-    if full or external_changed:
+    if refresh or external_changed:
         if external_changed and not full:
             triggers.append("engramory_changed")
         state["engramory_hash"] = external_hash
@@ -243,7 +285,7 @@ def process(ctx: HookContext):
         ("workspace", workspace, ws_changed, cfg["workspace_index_max_entries"]),
         ("session", session, session_changed, cfg["l2_index_max_entries"]),
     ):
-        if full or changed or (compacted and cards):
+        if refresh or changed or (full and state.get("last_ledger_update_turn") is None):
             table, _ = render_live_index(cards, scope, limit, cfg["max_index_chars"])
             if table:
                 notes.append(table)
@@ -254,7 +296,14 @@ def process(ctx: HookContext):
         background = recall_context(prompt, info, "" if private_core else core)
         matched = match_l2_memories(cards, prompt, cfg["l2_max_hint_matches"], background)
         matched = related_cards(cards, prompt + " " + background, matched, cfg["l2_max_hint_matches"])
-        key = [ctx.turn, cp, cards_fingerprint(matched)]
+        # Stable across turns, but allow explicit requests, changed cards and
+        # compaction to reestablish context. An intervening topic releases it.
+        keywords = hashlib.sha256(repr([sorted(c["matched_keywords"]) for c in matched]).encode()).hexdigest()
+        key = [keywords if adaptive else ctx.turn, cp, cards_fingerprint(matched)]
+        if not matched and new_request:
+            state.pop("last_l2_hint_key", None)
+        if adaptive and fresh and recall_turn and state.get("last_l2_hint_turn") != ctx.turn:
+            state.pop("last_l2_hint_key", None)
         if matched and (state.get("last_l2_hint_key") != key or compacted or "inherited" in triggers):
             triggers.append("l2_hint")
             state.update(last_l2_hint_key=key, last_l2_hint_turn=ctx.turn)
@@ -274,8 +323,8 @@ def process(ctx: HookContext):
     lines = [f"[context-anchor | mode={mode} | triggers={','.join(triggers)} | path={ledger or ''}]"]
     if ctx.ws_mem_dir:
         lines.append(f"workspace_memories_dir={ctx.ws_mem_dir} (durable project, feedback, user and reference cards)")
-    if session and (full or session_changed):
-        notes.append(f"Session card paths are relative to {ledger.parent}.")
+    if session and (full or session_changed or compacted):
+        notes.append(f"Session card paths are relative to {source.parent}.")
     if read_only:
         notes = ["本轮只读，不写账本或记忆卡，不追加记账说明。"]
     if managed:
@@ -283,7 +332,12 @@ def process(ctx: HookContext):
         notes = [n for n in notes if not n.startswith(prompts)]
         if template:
             core = ""
-    if full and template and not ctx.forked and not read_only and not managed:
+    if adaptive and template:
+        core = ""
+        notes = [n for n in notes if not n.startswith("Populate the ledger")]
+        if "initialized" in triggers and not managed and not read_only:
+            notes.append("仅在有可续接的决策或进度时更新账本，跳过例行汇报。")
+    elif full and template and not ctx.forked and not read_only and not managed:
         notes.append("寒暄、一次性问答和单句润色跳过记账。纯文本中的长期决策也要核对。无需记账时直接结束，禁止创建占位文件。账本只写入上方 path 指向的文件。跨会话有效的非保密偏好写入"
                      " workspace_memories_dir 下单独的 Markdown 卡片，同一事实原地修订。")
     if private_core:

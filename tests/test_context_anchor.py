@@ -130,6 +130,7 @@ class ContextAnchorTests(unittest.TestCase):
         return sys_msg["systemMessage"]
 
     def test_01_auto_start_turn_1_and_subagent_skip(self) -> None:
+        self._set_user_config({"activation_mode": "eager"})
         art, tr = self._conv_dirs("conv-autostart")
         steps1 = build_linear_steps(1)
         write_transcript(tr, steps1)
@@ -165,7 +166,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertFalse(any(c["conversationId"] == "subagent-conv" for c in reg["conversations"]))
 
     def test_02_auto_detect_turns_5_and_9(self) -> None:
-        self._set_user_config({"auto_start": False})
+        self._set_user_config({"auto_start": False, "activation_mode": "eager"})
         art, tr = self._conv_dirs("conv-autodetect")
         for turn in range(1, 10):
             steps = build_linear_steps(turn)
@@ -183,6 +184,7 @@ class ContextAnchorTests(unittest.TestCase):
 
 
     def test_03_manual_ledger_delta_and_periodic_4_turn_reanchor(self) -> None:
+        self._set_user_config({"activation_mode": "eager"})
         art, tr = self._conv_dirs("conv-manual")
         ledger = art / "memory_ledger.md"
         atomic_write_text(ledger, DEFAULT_LEDGER_TEMPLATE + "\n- Response cache: 100 entries\n")
@@ -287,7 +289,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertNotIn("JSON adapter", parent_ledger.read_text(encoding="utf-8"))
 
     def test_07_pre_ledger_btw_promotion_preserves_turn_count_when_opt_out(self) -> None:
-        self._set_user_config({"auto_start": False})
+        self._set_user_config({"auto_start": False, "activation_mode": "eager"})
         parent_art, parent_tr = self._conv_dirs("parent-pre")
         parent_steps = build_linear_steps(3)
         write_transcript(parent_tr, parent_steps)
@@ -317,7 +319,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertIn("auto-detect | turn=5", msg_c2)
 
     def test_08_unrelated_new_conversation_does_not_inherit_session_ledger(self) -> None:
-        self._set_user_config({"auto_start": False})
+        self._set_user_config({"auto_start": False, "activation_mode": "eager"})
         art1, tr1 = self._conv_dirs("conv-one")
         atomic_write_text(art1 / "memory_ledger.md", DEFAULT_LEDGER_TEMPLATE + "\n- Secret-only-for-conv-one\n")
         write_transcript(tr1, build_linear_steps(3))
@@ -460,11 +462,11 @@ class ContextAnchorTests(unittest.TestCase):
         m_art, m_tr = self._conv_dirs("main-1d7")
         m_steps = build_linear_steps(9, start_step=502)  # ends at step 518
         write_transcript(m_tr, m_steps)
-        self._set_user_config({"auto_start": False})
+        self._set_user_config({"auto_start": False, "activation_mode": "eager"})
         process_hook(self._payload("main-1d7", m_art, m_tr, self.workspace, initial_num_steps=519), plugin_root=REPO_ROOT, data_dir=self.data_dir)
 
         # Sibling /btw B1 forked earlier at 506..577 WITH its own plugin-repair ledger
-        self._set_user_config({"auto_start": True})
+        self._set_user_config({"auto_start": True, "activation_mode": "eager"})
         b1_art, b1_tr = self._conv_dirs("btw-5a2")
         atomic_write_text(b1_art / "memory_ledger.md", DEFAULT_LEDGER_TEMPLATE + "\n- Sibling-Only-Fix-Plugin\n")
         b1_steps = build_linear_steps(2, start_step=506)
@@ -562,6 +564,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertNotIn("M2-Spec", msg_b)
 
     def test_20_blank_template_not_inherited_and_not_marked_has_ledger(self) -> None:
+        self._set_user_config({"activation_mode": "eager"})
         m_art, m_tr = self._conv_dirs("main-blank")
         write_transcript(m_tr, build_linear_steps(2, start_step=0))
         process_hook(self._payload("main-blank", m_art, m_tr, self.workspace, initial_num_steps=3), plugin_root=REPO_ROOT, data_dir=self.data_dir)
@@ -960,6 +963,7 @@ class ContextAnchorTests(unittest.TestCase):
         return stop_hook(event)
 
     def test_workspace_continuity_and_scope_isolation(self):
+        self._set_user_config({"activation_mode": "eager"})
         a, ledger_a, _ = self._session("session-a", body="Private baseline A")
         process_hook(a)
         path = Path(self._cli("workspace-path", "--workspace", self.workspace)["workspace_memories_dir"])
@@ -1126,6 +1130,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(state["last_l2_self_write_turn"], 1)
 
     def test_template_review_turns_4_and_8_without_repeated_nudges(self):
+        self._set_user_config({"activation_mode": "eager"})
         payload, _, tr = self._session("four-turn")
         for turn in range(1, 10):
             write_transcript(tr, build_linear_steps(turn))
@@ -1142,6 +1147,7 @@ class ContextAnchorTests(unittest.TestCase):
 
 
     def test_stop_compaction_once_then_sync(self):
+        self._set_user_config({"activation_mode": "eager"})
         payload, ledger, tr = self._session("compact-stop")
         process_hook(payload)
         steps = build_linear_steps(1, checkpoints_at=[1])
@@ -1158,6 +1164,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(self._stop(payload), {})
 
     def test_stop_periodic_activity_and_edit_thresholds(self):
+        self._set_user_config({"activation_mode": "eager"})
         for label, turns, edits, calls, template, expect in (
             ("quiet", 4, 0, 1, False, False), ("tools", 4, 0, 2, False, True),
             ("early", 3, 1, 1, False, False), ("periodic", 4, 1, 0, False, True),
@@ -1177,7 +1184,7 @@ class ContextAnchorTests(unittest.TestCase):
                 self.assertEqual(self._stop(payload), {})
 
     def test_stop_guards_fail_open(self):
-        payload, ledger, tr = self._session("guard")
+        payload, ledger, tr = self._session("guard", body=DEFAULT_LEDGER_TEMPLATE)
         process_hook(payload)
         self._post(payload, self.workspace / "source.py")
         for fields in ({"fullyIdle": False}, {"continuationActive": True}, {"executionNum": 2},
@@ -1202,6 +1209,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(self._stop(payload), {})
 
     def test_stop_read_only_branch_and_concurrent_single_shot(self):
+        self._set_user_config({"activation_mode": "eager"})
         payload, _, tr = self._session("stop-fork")
         write_transcript(tr, build_linear_steps(1, start_step=25, checkpoints_at=[1]))
         process_hook(payload)
@@ -1212,7 +1220,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertCountEqual([r.get("decision") for r in results], ["continue", None])
 
     def test_post_tool_target_aliases_and_exclusions(self):
-        payload, ledger, _ = self._session("post-paths")
+        payload, ledger, _ = self._session("post-paths", body=DEFAULT_LEDGER_TEMPLATE)
         process_hook(payload)
         for target in (self.root / "outside.py", self.workspace / "scratch" / "debug",
                        self.workspace / ".system_generated" / "logs" / "tool",
@@ -1310,6 +1318,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(card.read_text(encoding="utf-8"), "Pinned topic")
 
     def test_per_conversation_registry_concurrent_updates_and_legacy_pruning(self):
+        self._set_user_config({"activation_mode": "eager"})
         legacy = {"conversationId": "legacy", "updatedAt": "2024-01-01T00:00:00Z"}
         common.atomic_write_json(self.data_dir / "registry.json", {"conversations": [legacy]})
         # Independent hook processes exercise real OS locks and atomic rename.
@@ -1394,6 +1403,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(Path(state["ledger_path"]).parent.parent.name, ".agents")
 
     def test_three_hook_subprocess_contract(self):
+        self._set_user_config({"activation_mode": "eager"})
         p, _, tr = self._session("编码", prompt="继续")
         env = dict(os.environ, PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
         def run(script, payload):
@@ -1415,6 +1425,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(run("stop_hook", p), {})
 
     def test_long_pure_chat_recovers_corrections_once_without_copying_history_to_cards(self):
+        self._set_user_config({"activation_mode": "eager"})
         p, ledger, tr = self._session("long", turns=20, prompt="继续做青色图例")
         steps = [{"type": "USER_INPUT", "step_index": j,
                   "content": f"<USER_REQUEST>闲聊第{j}次</USER_REQUEST>"} for j in range(20)]
@@ -1453,7 +1464,7 @@ class ContextAnchorTests(unittest.TestCase):
         message = self._assert_valid_injection(process_hook(p))
         self.assertIn(middle, message)
         self.assertNotIn("NEVER_SHOW", message)
-        self.assertNotIn(middle, ledger.read_text("utf8"))
+        self.assertFalse(ledger.exists(), "recall alone must not create a ledger")
         self.assertLess(len(message), 4000)
         write_transcript(full, [entry(0, "unrelated prior turn " + left + middle + right), current])
         self.assertNotIn(middle, common.parse_transcript(tr)["requests"][0][1])
@@ -1461,6 +1472,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertNotIn(middle, common.parse_transcript(tr)["requests"][0][1])
 
     def test_empty_text_only_turn_four_and_correction_review(self):
+        self._set_user_config({"activation_mode": "eager"})
         for name, count, prompt in [("plain", 4, "还有哪些细节"), ("correction", 2, "改为橙色")]:
             p, _, _ = self._session(name, turns=count, prompt=prompt)
             process_hook(p)
@@ -1537,6 +1549,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertLessEqual(recalled.count(" · "), 4)
 
     def test_protected_workspace_and_sensitive_cards_keep_content_out_of_injections(self):
+        self._set_user_config({"activation_mode": "eager"})
         protected = self.workspace / "保密"
         protected.mkdir()
         p, ledger, _ = self._session("private", body="PRIVATE_MARKER", workspace=protected)
@@ -1679,7 +1692,7 @@ class ContextAnchorTests(unittest.TestCase):
             group = hooks[event][0]
             self.assertEqual(group.get("hooks", [group]), [
                 {"type": "command", "command": f"python ./scripts/{script}.py", "timeout": timeout}])
-        payload, ledger, _ = self._session("encoding")
+        payload, ledger, _ = self._session("encoding", body=DEFAULT_LEDGER_TEMPLATE)
         process_hook(payload)
         self._cli("memory-save", "--workspace", self.workspace, "--name", "编码", "--body", "保存进度")
         for path in [ledger, *self.data_dir.rglob("*.md"), *self.data_dir.rglob("*.json")]:
@@ -1944,7 +1957,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(common.parse_transcript(transcript)["recent_user_inputs"], ["First request", "Second request"])
 
     def test_corrupt_user_config_uses_defaults_and_keeps_hooks_active(self):
-        payload, ledger, _ = self._session("config-recovery")
+        payload, ledger, _ = self._session("config-recovery", prompt="分阶段实现图册")
         config = self.data_dir / "config.json"
         atomic_write_text(config, '{"auto_start":')
         self.assertEqual(common.load_config(data_dir=self.data_dir), common.DEFAULT_CONFIG)
@@ -2073,6 +2086,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(len(list((self.data_dir / "registry").glob("*.json"))), 2)
 
     def test_workspace_paths_keep_spaces_and_no_workspace_stays_private(self):
+        self._set_user_config({"activation_mode": "eager"})
         workspace = self.root / "Sample  Workspace"
         workspace.mkdir()
         p, ledger, _ = self._session("path-test", workspace=workspace)
@@ -2639,6 +2653,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(self._stop(p).get("decision"), "continue")
 
     def test_cross_chat_requires_resume_intent_and_matching_topic(self):
+        self._set_user_config({"activation_mode": "eager"})
         p, _, _ = self._session("private-source", body="ALFA_ONLY 青石图标")
         process_hook(p)
         for n, prompt in enumerate(("有没有上次对话？", "不要继续上次", "继续上次的预算",

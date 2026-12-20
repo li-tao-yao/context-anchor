@@ -4,7 +4,7 @@ description: >-
   Recall user corrections, decisions and active files in long Antigravity chats, after compaction or on explicit cross-chat continuation. Manage task ledgers, private cards, durable workspace preferences and read-only Engramory notes.
 ---
 
-# Context Anchor Skill (v0.7)
+# Context Anchor Skill (v0.8)
 
 Use this skill when the user invokes `/context-anchor` or asks to inspect, initialize, compact, promote, pin, unpin, pause, resume, or manage L1 ledgers, session L2 cards, or workspace shared memory cards.
 
@@ -15,6 +15,10 @@ For a lasting preference, update a single workspace card and confirm its scope. 
 > **Direct Markdown Editing First**: Models and humans can create or edit cards directly with `write_file` / `edit_file` under `<ledger_dir>/memories/*.md` or `<workspace_memories_dir>/*.md`. The `PreInvocation` hook derives live indexes directly from disk. Use `ledger_tool.py` below when you want structured formatting, validation, safe migration, or promotion helpers.
 
 Locate the CLI helper at `../../scripts/ledger_tool.py` relative to this `SKILL.md` (or `~/.gemini/config/plugins/context-anchor/scripts/ledger_tool.py`).
+
+## Adaptive activation
+
+In adaptive mode a missing ledger is normal. Use the injected snapshot directly when available. Do not create an empty ledger or ask the user to activate one for casual questions. An ambiguous “就用这版” needs a file name or a version number before changing the baseline. Do not promote a suggestion or a trial to a confirmed decision.
 
 ## Project continuity
 

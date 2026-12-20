@@ -98,11 +98,63 @@ def _number(match):
     return result + unit
 
 
+
+# Only normalize complete user clauses. File names are still checked by _adopt.
+_NATURAL_TITLE = re.compile(
+    r"^(?:请你?|帮我|请帮我|麻烦你|我们)?(?:接着|继续|开始|新建)(?:做|改|修改|制作|写|完善)"
+    r"(?:上次的|之前的)?(?:《([^》]{1,64})》|([\w·+()（） .\-]{2,64}))$")
+_BASELINE_SOURCE = re.compile(
+    r"^(?:底稿|基准稿|母版)(?:就用|用|采用|改用|换成|定为|是)\s*(.{1,184}?\.\w{1,12}[”」’\"'\x60]?)$")
+_GENERIC_RESUME = re.compile(r"(?:帮我|请)?(?:接着|继续)(?:做)?(?:上次|上回|之前)(?:的)?(?:那个|那份)(?:项目|任务)?")
+_FILE_CHOICE = re.compile(
+    r"^(?:请|请你|帮我|我们)?(?:就|还是|确定|确认|最终|这次)?(?:选用|采用|改用|沿用|用|拿|把|将|以|按)\s*"
+    r"(.{1,184}?\.[\w]{1,12}[”」’\"'\x60]?)\s*(?:这[一份]?版|那[一份]?版|这份|那份)?"
+    r"(?:来?当(?:作)?|作(?:为)?|做(?:为)?|定为|设为|用作|为)(?:新的?|原始)?(?:底稿|基准稿|基准版|母版|准)$")
+_POINTER = re.compile(r"^(?:确认|就|还是|最终)?(?:用|以|按)(?:这|那)(?:一)?(?:版|份|个)"
+                      r"(?:(?:作(?:为)?|当(?:作)?|做(?:为)?|为)(?:底稿|基准|准))?$")
+_UNCERTAIN = re.compile(r"参考|对照|比较|对比|试试|试用|暂用|暂定|暂且|临时|可能|考虑|是否|能否|"
+                        r"要不要|建议|不(?:用|选|要|采用|作为|确定|是)|别用|[吗呢吧么?？]|或者|二选一")
+_NEXT = re.compile(r"^下一步(?:就|请|准备|需要|先|再)?\s*((?:核对|检查|修改|补充|完成|更新|整理|"
+                   r"验证|复核|对比|重做|调整|审阅|导出|处理|撰写|测试|修订|校对|绘制|补齐|修复).{1,86})$")
+_COLOR = re.compile(r"^(?:配色|主色|主色调)(?:就用|沿用|保持|选用|用|为|是)?\s*"
+                    r"(#[a-fA-F0-9]{6}|[深浅亮暗藏墨翠海天宝淡酒暖冷橙青灰银玫靛孔雀皇家]{0,4}"
+                    r"[青蓝紫绿红黄黑白灰棕粉橙金银]色?)$")
+
+
+def _normalize(parts):
+    """A new casual title requires an explicit source in this same request."""
+    normalized = []
+    for part in parts:
+        if not _UNCERTAIN.search(part):
+            choice = _FILE_CHOICE.fullmatch(part) or _BASELINE_SOURCE.fullmatch(part)
+            if choice and not re.search(r"\s(?:or|and)\s|[、|]|\.\w{1,10}(?:和|或|以及).{0,80}\.\w+", choice[1], re.I):
+                part = "底稿：" + choice[1]
+            elif match := _NEXT.fullmatch(part):
+                part = "下一步：" + match[1]
+            elif match := _COLOR.fullmatch(part):
+                part = "配色：" + match[1]
+        normalized.append(part)
+    if normalized:
+        first = normalized[0]
+        name = _NATURAL_TITLE.fullmatch(first)
+        if _GENERIC_RESUME.fullmatch(first):
+            normalized[0] = "继续"
+        elif name and not NO_RESUME.search(first) and not _UNCERTAIN.search(first):
+            title = name[1] or name[2]
+            if any(re.fullmatch(r"(?:指定)?底稿\s*[:：].+", p) for p in normalized[1:]):
+                normalized[0] = "项目：" + title
+            elif "继续" in first or "接着" in first:
+                normalized[0] = "继续" + title
+    return normalized
+
+
 def _decisions(parts):
     """Recognize short, explicit user decisions; never ingest an assistant summary as fact."""
     fields, constraints = {}, []
     for part in parts:
         if not _safe(part) or _OPERATION.search(part):
+            continue
+        if re.search(r"试试|试用|暂用|暂定|先试|要不要|能否|仅供参考|或许|可能改", part):
             continue
         match = _SLOT.fullmatch(part)
         if match:
@@ -325,6 +377,8 @@ def _adopt(ctx, project, value):
 def _apply(ctx, project, parts):
     fields, constraints = _decisions(parts)
     for key, value in fields.items():
+        if project["fields"].get(key) == value:
+            continue
         project["fields"].pop(key, None)
         project["fields"][key] = value
     for value in constraints:
@@ -336,14 +390,19 @@ def _apply(ctx, project, parts):
             continue
         if not _safe(part) or _OPERATION.search(part):
             continue
-        if part in {"取消底稿", "取消指定底稿", "取消基准版本"}:
+        if _POINTER.fullmatch(part):
+            # Never assume "this one" means the latest export. A workspace may
+            # contain other untracked files, even with a single known version.
+            project["uncertain"] = "指代不明确，请核对文件名或版本号，尚未切换底稿。"
+        elif part in {"取消底稿", "取消指定底稿", "取消基准版本"}:
             project.pop("baseline", None)
             project.pop("uncertain", None)
         elif part.startswith("取消约束："):
             target = part.split("：", 1)[1]
             project["constraints"] = [c for c in project["constraints"] if c != target]
         elif _SELECT.match(part) and (version := _VERSION.search(part)):
-            if len(_VERSION.findall(part)) > 1 or re.search(r"比较|对比|还是用哪个|考虑|是否|试试|不要|不采用", part):
+            if (len(_VERSION.findall(part)) > 1 or _UNCERTAIN.search(part)
+                    or re.search(r"\.\w{1,10}(?:\s|$|当|作|为)", part)):
                 continue
             n = _number(version)
             hits = [item for item in project["versions"] if item["number"] == n]
@@ -401,11 +460,15 @@ def _claim_versions(projects, target):
 def _prepare(ctx, prompt, fresh, refresh, readonly):
     path = _store(ctx)
     state = ctx.state
-    text = re.sub(r"^/context-anchor\s+", "", prompt.strip())
-    parts = _clauses(text[:4500])
-    if not parts or not (fresh or refresh):
+    # Plan mode on the CLI prefixes the *stored* user request with /plan.
+    # Keep the original receipt for identity, opt-outs and delivery checks.
+    text = re.sub(r"^/plan\s+", "", prompt.strip(), count=1)
+    text = re.sub(r"^/context-anchor\s+", "", text, count=1)
+    parts = _normalize(_clauses(text[:4500]))
+    if not (fresh or refresh) or (not parts and not (refresh and state.get("project_key"))):
         return ""
-    can_start = _TITLE.fullmatch(parts[0]) or "《" in parts[0] or "底稿" in parts[0]
+    first = parts[0] if parts else ""
+    can_start = _TITLE.fullmatch(first) or "《" in first or "底稿" in first
     if not path.exists() and (readonly or not fresh or not can_start):
         return ""
     with nullcontext() if readonly else file_lock(path.with_suffix(".lock")):
@@ -413,7 +476,7 @@ def _prepare(ctx, prompt, fresh, refresh, readonly):
         projects = data["projects"]
         before = json.dumps(projects, ensure_ascii=False)
         started = (state.get("request_started_ns") if state.get("request_confirmed") else None) or ctx.transcript["received_ns"]
-        if fresh:
+        if fresh and parts:
             if not readonly and (match := _CLOSE.fullmatch(text)):
                 key = sha256_text(match[2].strip().casefold())
                 if key not in projects:
@@ -435,7 +498,7 @@ def _prepare(ctx, prompt, fresh, refresh, readonly):
                 return note
         project = projects.get(state.get("project_key"))
         stale = bool(project and started < project.get("decision_ns", 0))
-        if project and fresh and not readonly and not stale and _TITLE.fullmatch(parts[0]):
+        if project and fresh and not readonly and not stale and _TITLE.fullmatch(first):
             project.pop("completed", None)
             if project.get("inferred"):
                 project["inferred"] = False
@@ -454,7 +517,8 @@ def _prepare(ctx, prompt, fresh, refresh, readonly):
             project["decision_ns"] = started
             atomic_write_json(path, data)
         stamp = sha256_text(json.dumps(project, sort_keys=True))
-        needed = refresh or stale or changed or stamp != state.get("project_seen") or _RESUME.match(parts[0])
+        requested = fresh and _RESUME.match(first) and not SHORT_RESUME.fullmatch(first)
+        needed = refresh or stale or changed or stamp != state.get("project_seen") or requested
         state["project_seen"] = stamp
     note = "已有较新的用户决定，未用延迟回调覆盖。\n" if stale and fresh else ""
     return note + _render(ctx, project) if needed else ""
@@ -464,7 +528,7 @@ def prepare(ctx, prompt, fresh, refresh, disabled):
     state = ctx.state
     readonly = disabled and bool(re.search(r"只读(?:检查|分析|审查)", prompt)) and not has_private_content(prompt)
     if ((disabled and not readonly) or ctx.forked or not ctx.ws_mem_dir or not ctx.config["project_continuity"]
-            or not prompt or (not readonly and not ctx.active()[0])):
+            or not prompt):
         state["project_tracking_turn"] = 0
         return ""
     if readonly:
@@ -502,7 +566,7 @@ def record_file(ctx, candidate, *, delivered=False):
     try:
         ledger, _ = ctx.active()
         located = _inside(ctx, candidate)
-        if not located or not ledger or is_paused(ledger.read_text(encoding="utf-8-sig")):
+        if not located or (ledger and is_paused(ledger.read_text(encoding="utf-8-sig"))):
             return
         entry = {"root": located[0], "file": located[1], "number": _number(suffix), "id": _identity(candidate)}
         path = _store(ctx)

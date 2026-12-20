@@ -2,12 +2,12 @@
 
 # Context Anchor
 
-**Zero-Dependency Local Working Memory & Cross-Chat Project Continuity for Google Antigravity (v0.7.0)**<br/>
+**Zero-Dependency Local Working Memory & Cross-Chat Project Continuity for Google Antigravity (v0.8.0)**<br/>
 *Keep user-selected baselines, latest drafts, hard constraints, preferences, and next steps intact across chats and compaction.*
 
 [简体中文](README.md) · **English** · [Skill Guide](skills/context-anchor/SKILL.md) · [Memory Protocol](rules/AGENTS.md)
 
-`v0.7.0` · `Python 3.9+` · `Zero Dependencies` · `MIT License`
+`v0.8.0` · `Python 3.9+` · `Zero Dependencies` · `MIT License`
 
 </div>
 
@@ -22,15 +22,23 @@ Long-running research manuscripts, presentations, and engineering tasks that spa
 3. **Compaction amnesia**: After context compaction (`CHECKPOINT`), concrete progress and hard red lines collapse into vague summaries.
 4. **Repeated preferences**: Repeating output language, conciseness, or formatting rules every chat wastes time.
 
-**Context Anchor v0.7.0** uses **pure Python standard library + local JSON/Markdown + native Antigravity lifecycle hooks (`PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`)** to maintain verifiable local continuity without cluttering your Git repositories.
+**Context Anchor v0.8.0** uses **pure Python standard library + local JSON/Markdown + native Antigravity lifecycle hooks (`PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`)** to maintain verifiable local continuity without cluttering your Git repositories.
 
 ---
+
+## Version 0.8 defaults
+
+The default adaptive mode skips blank ledgers for casual chats and stops periodic replay of unchanged content. Multi-step work, corrections, edits and post-checkpoint continuation can start a ledger. Project snapshots and workspace preferences work independently. Hooks still keep local callback bookkeeping. Use "activation_mode": "eager" for first-turn creation and periodic reminders. Setting "auto_start": false only turns off automatic ledger creation. Set "project_continuity": false to disable project tracking separately.
+
+For example, say “帮我接着做课堂汇报，就用讲义_v9.pptx 那版当底稿，配色墨绿，下一步先核对第七页。” Then use “继续上次的课堂汇报” in a new conversation in the same folder set. Ambiguous references require confirmation. These are local parsing rules. Use the explicit forms below for complex instructions.
+
+The [optional read-only Codex adapter](https://github.com/li-tao-yao/context-anchor/tree/main/adapters/codex) is independent. The Antigravity installer does not change Codex settings.
 
 ## Everyday Usage
 
 ### 1. Cross-Chat Project & Version Continuity
 
-Name a project naturally in chat (Chinese or English). Context Anchor tracks your chosen baseline file with SHA-256 verification separately from newer trial files:
+Name a project using the Chinese project phrases below. Context Anchor tracks your chosen baseline file with SHA-256 verification up to 16 MiB (size and timestamp above that) separately from newer trial files:
 
 - **Start / update a project**: `项目：轨道讲义。底稿：slides/deck_v9.pptx。目标：讲清曲线半径。配色改为墨绿。下一步：核对第七页图例。`
 - **Resume in a brand-new chat** (using the same bound workspace folder set): `继续上次的轨道讲义，先告诉我底稿是哪版、最近做了哪版、配色和下一步是什么。`
@@ -61,7 +69,7 @@ flowchart LR
     U["User Input"] --> P["PreInvocation Hook"]
     P -->|"Project Resume & SHA-256 Baseline Check"| V["projects.json<br/>Baseline · Recent Versions · Constraints · Next"]
     P -->|"Live Disk Scan (Zero Repo Clutter)"| W["Workspace Shared Cards<br/>plugin_data/workspaces/<hash>/memories/*.md"]
-    P -->|"Init / Compaction / 4-Turn Re-anchor"| L1["Session L1 Ledger (6 Sections)<br/>Goal · Hard Constraints · Progress · Consensus · Pitfalls · Next"]
+    P -->|"On demand / Changes / Compaction"| L1["Session L1 Ledger (6 Sections)<br/>Goal · Hard Constraints · Progress · Consensus · Pitfalls · Next"]
     P -->|"Context-Aware Keyword Recall"| L2["Session L2 Topic Cards<br/>memories/*.md"]
     V & W & L1 & L2 --> A["Antigravity Agent"]
     A -->|"write_file / edit_file"| PT["PostToolUse Hook<br/>Version Capture + Anti-Echo Hash"]

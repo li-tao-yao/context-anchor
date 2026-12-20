@@ -458,7 +458,7 @@ class DesktopCallbacks(unittest.TestCase):
         confirmed=self.event("cold",request,["核对","新主题",request],steps=3,invocation=1)
         self.assertNotIn("inherited",confirmed)
         self.assertNotIn("PRIVATE_PARENT",confirmed)
-        self.assertNotIn("PRIVATE_PARENT",self.ledger.read_text("utf8"))
+        self.assertFalse(self.ledger.exists(), "editing a phrase does not start a ledger")
 
     def test_stop_uses_current_opt_out_not_the_delayed_previous_prompt(self):
         h=["此轮只读检查，不保存到长期记忆"]

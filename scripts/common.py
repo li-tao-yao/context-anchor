@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_CONFIG: dict[str, Any] = {
+    "activation_mode": "adaptive",
     "auto_start": True,
     "project_continuity": True,
     "skip_subagents": True,

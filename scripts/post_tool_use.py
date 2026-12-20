@@ -159,7 +159,8 @@ def process(ctx: HookContext):
     target = target.resolve()
     ledger, _ = ctx.active()
     state = ctx.state
-    session_dir = resolve_memories_dir(ledger).resolve() if ledger else None
+    source = ledger or ctx.session
+    session_dir = resolve_memories_dir(source).resolve() if source else None
     if ledger and target == ledger.resolve():
         state.update(last_self_write_hash=hashlib.sha256(target.read_bytes()).hexdigest(),
                      last_self_write_turn=ctx.turn)

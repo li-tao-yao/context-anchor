@@ -2,12 +2,12 @@
 
 # Context Anchor
 
-**面向 Google Antigravity 的本地零依赖工作记忆与跨对话项目续接插件（v0.7.0）**<br/>
+**面向 Google Antigravity 的本地零依赖工作记忆与跨对话项目续接插件（v0.8.0）**<br/>
 *Zero-dependency local working memory and cross-chat project continuity plugin for Google Antigravity.*
 
 **简体中文** · [English](README_EN.md) · [技能说明](skills/context-anchor/SKILL.md) · [常驻记忆协议](rules/AGENTS.md)
 
-`v0.7.0` · `Python 3.9+` · `零外部依赖` · `MIT License`
+`v0.8.0` · `Python 3.9+` · `零外部依赖` · `MIT License`
 
 </div>
 
@@ -22,15 +22,22 @@
 3. **长对话压缩后失忆**：触发上下文压缩（`CHECKPOINT`）后，关键约束和验证进度被揉成模糊概括，容易重复返工或推翻已定结论。
 4. **偏好需要反复嘱咐**：每次都要重复“中文回复、先给结论、保留原图编号”，而重度依赖手工 CLI 命令的记忆工具日常又很难坚持维护。
 
-**Context Anchor v0.7.0** 基于 **纯 Python 标准库 + 本地 JSON / Markdown + Antigravity 原生生命周期 Hook（`PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop`）**，在不往你的项目仓库塞任何垃圾文件的前提下，自动帮你稳稳接住项目版本、长期偏好与会话进度。
+**Context Anchor v0.8.0** 基于 **纯 Python 标准库 + 本地 JSON / Markdown + Antigravity 原生生命周期 Hook（`PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop`）**，在不往你的项目仓库塞任何垃圾文件的前提下，自动帮你稳稳接住项目版本、长期偏好与会话进度。
 
 ---
 
-## 日常怎么用（自然中文直接说，无需背命令）
+## 0.8 使用要点
 
-### 1. 长期项目与多版本续接（v0.7.0 核心能力）
+- 普通聊天无需创建账本。多步骤任务、明确纠正、已有工作区编辑或压缩后的续接需求可以触发建账。插件仍维护必要的本地回调状态。已存在的偏好、匹配的卡片和用户明确要求的历史资料仍可按需提供。
+- 已确认的底稿、工作区偏好与会话账本分开管理。未变化的账本不按固定轮数重发。明确要求回查、更新了记录或发生压缩时，可以再次提供必要信息。
+- 例如「帮我接着做课堂汇报，就用讲义_v9.pptx 那版当底稿，配色墨绿，下一步先核对第七页。」在同一工作区另开对话说「继续上次的课堂汇报」。说「就用这版」时若缺少明确文件名或版本号，插件会提示核对，保留原有选择。自然语言匹配采用本地规则，遇到复杂表达可用下方的明确写法。
+- Codex 用户可单独选择仓库里的 [只读适配器](https://github.com/li-tao-yao/context-anchor/tree/main/adapters/codex)。Antigravity 安装器不会改动 Codex。
 
-在同一工作区里，用平时说话的方式交代项目名、底稿和要求即可，插件会自动维护 `projects.json` 并核对文件 SHA-256 指纹：
+## 日常使用
+
+### 1. 长期项目与多版本续接（v0.8.0 核心能力）
+
+在同一工作区里，用平时说话的方式交代项目名、底稿和要求即可，插件会自动维护 `projects.json` 并核对文件指纹（不超过 16 MiB 用 SHA-256，更大文件仅比较大小和修改时间）：
 
 > **开场立项示例**<br/>
 > `你好，项目：超声汇报演练。底稿：课件/交大汇报_v9.md。目标：讲清回波幅值 > 0.5 时的“缺陷判据”。配色改为墨绿。下一步：核对第七页图例。`
@@ -80,7 +87,7 @@ flowchart LR
     U["用户输入"] --> P["PreInvocation Hook"]
     P -->|"项目续接 / 文件指纹校验"| V["项目续接层 projects.json<br/>指定底稿 · 最近版本 · 约束 · 下一步"]
     P -->|"跨会话实时扫描 (零仓库污染)"| W["工作区共享记忆卡<br/>plugin_data/workspaces/<hash>/memories/*.md"]
-    P -->|"首轮 / 压缩 / 每 4 轮重锚"| L1["会话 L1 6 节进度账本<br/>目标 · 硬约束 · 进度 · 共识 · 否决 · 下一步"]
+    P -->|"按需启动 / 内容变化 / 压缩后恢复"| L1["会话 L1 6 节进度账本<br/>目标 · 硬约束 · 进度 · 共识 · 否决 · 下一步"]
     P -->|"上下文关键词按需召回"| L2["会话 L2 专题卡<br/>memories/*.md"]
     V & W & L1 & L2 --> A["Antigravity Agent"]
     A -->|"write_file / edit_file"| PT["PostToolUse Hook<br/>版本追踪 + 自写去回声"]
@@ -130,6 +137,7 @@ chmod +x ./scripts/install.sh
 
 ```json
 {
+  "activation_mode": "adaptive",
   "auto_start": true,
   "project_continuity": true,
   "skip_subagents": true,
@@ -142,6 +150,8 @@ chmod +x ./scripts/install.sh
 }
 ```
 
+默认使用 `adaptive`。改成 `eager` 可恢复首轮建账和周期提醒。`auto_start: false` 只关闭自动建账，仍允许明确的项目续接和偏好。要关闭项目续接，请另设 `project_continuity: false`。
+
 > 完整默认项见 [`config.default.json`](config.default.json)。
 
 ---
@@ -150,7 +160,7 @@ chmod +x ./scripts/install.sh
 
 ```text
 context-anchor/
-├── plugin.json                      # Antigravity 插件清单 (v0.7.0)
+├── plugin.json                      # Antigravity 插件清单 (v0.8.0)
 ├── hooks.json                       # PreInvocation / PreToolUse / PostToolUse / Stop 钩子
 ├── config.default.json              # 默认节奏与分离式预算配置
 ├── rules/AGENTS.md                  # 常驻工作记忆协议
@@ -158,13 +168,15 @@ context-anchor/
 ├── scripts/
 │   ├── common.py                    # 双域卡片扫描、关键词召回、锁与原子写入
 │   ├── continuity.py                # 跨会话项目续接、底稿指纹校验与推断合并
-│   ├── pre_invocation.py            # 实时索引派生、去回声与 4 轮/压缩重锚
+│   ├── pre_invocation.py            # 按需建账、变更检测与压缩恢复
 │   ├── post_tool_use.py             # 写前路径守卫、写后版本追踪与自写哈希记录
 │   ├── recall.py                    # 历史原话回查与 Engramory 只读兼容
 │   ├── stop_hook.py                 # 回合结束单次防漏更提醒
 │   ├── ledger_tool.py               # 账本/卡片管理、promote、check 与 pin/unpin CLI
 │   ├── install.ps1 / install.sh     # 跨平台安全安装与卸载脚本
 └── tests/
+    ├── test_adaptive.py             # 口语选择、按需启动与重复回调
+    ├── test_codex_lite.py           # 可选 Codex 适配器
     ├── test_context_anchor.py       # 核心账本、Hook 与压缩重锚回归测试
     ├── test_continuity.py           # 自然中文项目续接、指纹核对与幽灵项合并测试
     ├── test_workspace_recall.py     # 长期偏好、撤销、多目录隔离与进度卡测试
@@ -189,6 +201,7 @@ agy plugin validate --strict .
 
 ## 版本记录
 
+- **v0.8.0**：按需启动账本，支持口语指定项目和底稿，减少重复注入。新增可选的 Codex 只读适配器。
 - **v0.7.0**：新增跨对话项目续接（`projects.json`）、用户指定底稿与最近实验版分离、文件 SHA-256 指纹校验、自然中文引号/不等式/寒暄兼容、自动推断项与正式项目无缝合并，并开放科研目录。
 - **v0.6.x**：支持多项偏好自动拆分、命名偏好撤销、多目录组合独立隔离、转录延迟去重与到期过滤。
 - **v0.5.x**：新增工作区索引、带步号原话回查、Engramory 只读兼容与分离式注入预算。

@@ -1,4 +1,5 @@
 {
+  "activation_mode": "adaptive",
   "auto_start": true,
   "project_continuity": true,
   "skip_subagents": true,

@@ -55,10 +55,10 @@ def process(ctx: HookContext):
     last_update = int(state.get("last_ledger_update_turn") or 0)
     branch_edits = any(state.get(key) for key in ("last_workspace_edit_turn", "last_self_write_turn",
                                                    "last_l2_self_write_turn"))
-    if (ledger is None or (ctx.forked and not branch_edits)
+    if ((ctx.forked and not branch_edits)
             or int(state.get("last_stop_review_turn") or 0) >= ctx.turn):
         return {}
-    text = ledger.read_text(encoding="utf-8-sig")
+    text = ledger.read_text(encoding="utf-8-sig") if ledger else ""
     if is_paused(text) or restricted_workspace(ctx.workspace_key):
         return {}
     if not lagging:
@@ -76,6 +76,8 @@ def process(ctx: HookContext):
         state["last_stop_review_turn"] = ctx.turn
         return {"decision": "continue", "reason":
                 "本轮曾保存的工作区卡片已失效或不可用。仅核对当前有效状态，不得恢复已撤销、归档或受限的内容，勿宣称已经同步。"}
+    if not ledger:
+        return {}
     if last_update >= ctx.turn or info["current_turn_has_ledger_write"]:
         if not needs_workspace_review(ctx, prompt):
             return {}
@@ -92,7 +94,21 @@ def process(ctx: HookContext):
     correction = bool(CORRECTION.search(prompt))
     text_review = (interval > 0 and ctx.turn % interval == 0 and not info["current_turn_tool_calls"]
                    and last_update < ctx.turn)
+    if ctx.config["activation_mode"] != "eager":
+        # Suppress the same unacknowledged edits on subsequent unrelated turns.
+        if state.get("last_edit_review") == [state.get("last_workspace_edit_turn"), edits]:
+            edits = 0
+        # A clock tick or a second callback is not evidence of new work.
+        if not edits and not correction and (is_template_only(text) or not unsynced):
+            return {}
+        if unsynced and state.get("reviewed_checkpoint") == state.get("last_checkpoint_step"):
+            unsynced = False
+        text_review = periodic = False
     if correction or text_review or unsynced or periodic or edits >= 2 or (edits and is_template_only(text)):
+        if edits:
+            state["last_edit_review"] = [state.get("last_workspace_edit_turn"), edits]
+        if unsynced:
+            state["reviewed_checkpoint"] = state.get("last_checkpoint_step")
         state["last_stop_review_turn"] = ctx.turn
         return {"decision": "continue", "reason":
                 "Review task progress, confirmed conclusions, constraints and durable workspace rules. "

@@ -335,7 +335,7 @@ class DesktopCallbacks(unittest.TestCase):
         self.assertEqual(self.state()["fallback_turns"],4)
         self.assertEqual(self.event("a","继续",history+["继续","继续"],steps=4,invocation=1),"")
 
-    def test_only_active_relevant_workspace_writes_suppress_milestone_review(self):
+    def test_stop_leaves_milestone_cards_alone_after_ledger_update(self):
         for i, meta in enumerate(("status: archived","expires: 2000-01-01","summary: 保密示例","title: 另一个任务","title: 图标校对")):
             self.event(str(i),"确认里程碑：图标校对已完成第一部分，下一步统一线宽")
             self.write(self.ledger,"图标校对，已检查边缘。")
@@ -343,12 +343,11 @@ class DesktopCallbacks(unittest.TestCase):
             self.write(file,"---\ntype: project\ntitle: 图标校对\n---\n校验图标校对")
             self.write(file,"---\ntype: project\n"+meta+"\n---\n保留进展")
             self.assertNotIn("保密示例",json.dumps(self.state(),ensure_ascii=False))
-            out = self.stop()
-            if i == 4:
-                self.assertEqual(out,{},meta)
-            else:
-                self.assertEqual(out.get("decision"),"continue",meta)
-                self.assertEqual(self.stop(),{})
+            before = file.read_bytes()
+            self.assertEqual(self.state()["last_ledger_update_turn"], 1)
+            self.assertEqual(self.stop(), {}, meta)
+            self.assertEqual(file.read_bytes(), before)
+            self.assertNotIn("last_stop_review_turn", self.state())
 
     def test_guard_categories_without_echo(self):
         self.event("g","帮我整理")
@@ -393,13 +392,17 @@ class DesktopCallbacks(unittest.TestCase):
                               "Please paraphrase: resume the previous chat about INDEX_ZETA")):
             self.assertNotIn("INDEX_ZETA",self.event("edit"+str(i),t),t)
 
-    def test_auto_saved_card_invalidated_during_the_same_turn_triggers_one_review(self):
+    def test_stop_does_not_restore_invalidated_auto_saved_card_or_request_review(self):
         for i, status in enumerate(("status: archived", "expires: 2000-01-01","summary: 保密内容")):
             self.event("auto"+str(i),f"确认进度：模块{i}=已检查图标｜下一步统一线宽")
             card=next(Path(c["path"]) for c in common.scan_memories_dir(self.store) if c["title"] == f"模块{i}")
             self.write(card, "---\ntype: project\n"+status+"\n---\nverify")
-            self.assertEqual(self.stop().get("decision"),"continue")
-            self.assertEqual(self.stop(),{})
+            before = card.read_bytes()
+            self.assertEqual(self.state()["saved_preference_turn"], 1)
+            self.assertEqual(self.stop(), {})
+            self.assertEqual(self.stop(), {})
+            self.assertEqual(card.read_bytes(), before)
+            self.assertFalse(common.scan_memories_dir(self.store))
             self.assertNotIn("保密内容",json.dumps(self.state(),ensure_ascii=False))
 
     def test_budget_preserves_explicit_correction_before_later_topic(self):
@@ -460,15 +463,17 @@ class DesktopCallbacks(unittest.TestCase):
         self.assertNotIn("PRIVATE_PARENT",confirmed)
         self.assertFalse(self.ledger.exists(), "editing a phrase does not start a ledger")
 
-    def test_stop_uses_current_opt_out_not_the_delayed_previous_prompt(self):
+    def test_stop_skips_delivery_while_the_transcript_still_shows_a_prior_opt_out(self):
         h=["此轮只读检查，不保存到长期记忆"]
         self.event("writer",h[0],h,steps=1)
         self.event("writer","确认进度：颜色=已核对色号｜下一步试印",h,steps=2)
         card=next(self.store.glob("progress-*.md"))
         self.write(card,"---\nstatus: archived\n---\nno longer available")
         self.payload["lastUserInput"]=""
-        self.assertEqual(self.stop().get("decision"),"continue")
-        self.assertEqual(self.stop(),{})
+        self.assertTrue(self.state()["pending_turns"])
+        with patch.object(stop_hook.continuity, "record_delivery") as record:
+            self.assertEqual(self.stop(), {})
+            record.assert_not_called()
 
     def test_named_preference_does_not_capture_an_appended_task(self):
         for i,text in enumerate(("记住：默认用英文回复并且用中文回复","记住：默认用中文回复并且回答简洁并且顺便帮我发消息",
@@ -598,8 +603,9 @@ class DesktopCallbacks(unittest.TestCase):
                       if c["title"]==f"颜色{i}")
             self.write(card,"---\nstatus: archived\n---\nclosed")
             self.payload["lastUserInput"]=old
-            self.assertEqual(self.stop().get("decision"),"continue")
-            self.assertEqual(self.stop(),{})
+            self.assertEqual(self.stop(), {})
+            self.assertFalse(self.state()["memory_read_only"])
+            self.assertFalse(common.scan_memories_dir(self.store))
 
     def test_transcript_only_partial_prefix_cannot_issue_a_stale_command(self):
         history=["核对","记住：配色=松绿","记住：标题=蓝色，不写入长期记忆"]
@@ -679,8 +685,8 @@ class DesktopCallbacks(unittest.TestCase):
             self.event(cid,"",history,steps=12,invocation=1,indices=[0,4,11])
             self.assertEqual(self.state()["fallback_turns"],3)
             self.assertEqual(self.state()["saved_preference_turn"],3)
-            self.assertEqual(self.stop().get("decision"),"continue")
-            self.assertEqual(self.stop(),{})
+            self.assertEqual(self.stop(), {})
+            self.assertIn("status: archived", card.read_text("utf8"))
 
     def test_stale_opening_cannot_override_a_proven_current_opt_out(self):
         old="记住：配色=松绿"
@@ -739,8 +745,8 @@ class DesktopCallbacks(unittest.TestCase):
         self.write(card,"---\nstatus: archived\n---\nclosed")
         self.event("back","",rows,steps=12,invocation=1,indices=[0,4,11])
         self.assertEqual(self.state()["saved_preference_turn"],3)
-        self.assertEqual(self.stop().get("decision"),"continue")
-        self.assertEqual(self.stop(),{})
+        self.assertEqual(self.stop(), {})
+        self.assertIn("status: archived", card.read_text("utf8"))
 
     def test_known_directive_missing_from_rolled_back_file_is_never_new_intent(self):
         marker="记住：配色=松绿"
@@ -768,8 +774,8 @@ class DesktopCallbacks(unittest.TestCase):
             if answer=="progress":
                 card=next(Path(c["path"]) for c in common.scan_memories_dir(self.store) if c["title"]==f"边框{n}")
                 self.write(card,"---\nstatus: archived\n---\nclosed")
-                self.assertEqual(self.stop().get("decision"),"continue")
-                self.assertEqual(self.stop(),{})
+                self.assertEqual(self.stop(), {})
+                self.assertIn("status: archived", card.read_text("utf8"))
             if answer=="deny":
                 call={"name":"write_file","args":{"Path":str(self.ledger),"Content":"denied"}}
                 self.assertEqual(post.guard_memory_write(dict(self.payload,toolCall=call))["decision"],"deny")
@@ -881,8 +887,8 @@ class DesktopCallbacks(unittest.TestCase):
                 emit(5,"",5,2)
                 self.assertEqual((self.state()["fallback_turns"],self.state()["pending_turns"]),(5,0))
                 if kind=="milestone":
-                    self.assertEqual(self.stop().get("decision"),"continue")
-                    self.assertEqual(self.stop(),{})
+                    self.assertEqual(self.stop(), {})
+                    self.assertIn("status: archived", card.read_text("utf8"))
                 else:
                     self.assertTrue(self.state()["memory_read_only"])
                     call={"name":"write_file","args":{"Path":str(self.ledger),"Content":"denied"}}
@@ -1011,8 +1017,8 @@ class DesktopCallbacks(unittest.TestCase):
                 self.assertTrue(self.state()["memory_read_only"])
             self.event(cid,actual,rows,steps=25,invocation=2,indices=indices,cp=True)
             self.assertEqual(self.state()["memory_read_only"],blocked)
-            self.assertEqual(self.stop().get("decision"),None if blocked else "continue")
-            self.assertEqual(self.stop(),{})
+            self.assertEqual(self.stop(), {})
+            self.assertEqual(self.state()["memory_read_only"], blocked)
 
     def test_stale_readonly_sentence_cannot_override_the_confirmed_current_row(self):
         for i,blocked in enumerate((True,False)):
@@ -1037,8 +1043,8 @@ class DesktopCallbacks(unittest.TestCase):
                 call={"name":"write_file","args":{"Path":str(self.ledger),"Content":"summary"}}
                 result=post.guard_memory_write(dict(self.payload,lastUserInput=text,toolCall=call))
                 self.assertEqual(result["decision"],"deny" if blocked else "allow")
-            self.assertEqual(self.stop().get("decision"),None if blocked else "continue")
-            self.assertEqual(self.stop(),{})
+            self.assertEqual(self.stop(), {})
+            self.assertEqual(self.state()["memory_read_only"], blocked)
 
     def test_incomplete_steps_never_inherit_the_previous_write_grant(self):
         for n,(shown,stale,total) in enumerate((n,s,t) for n in (0,1,4) for s in ("","检查") for t in (24,25)):
@@ -1498,5 +1504,5 @@ class DesktopCallbacks(unittest.TestCase):
             if i:
                 card=next(self.store.glob("progress-*.md"))
                 self.write(card,"---\nstatus: archived\n---\nclosed")
-                self.assertEqual(self.stop().get("decision"),"continue")
-                self.assertEqual(self.stop(),{})
+                self.assertEqual(self.stop(), {})
+                self.assertIn("status: archived", card.read_text("utf8"))

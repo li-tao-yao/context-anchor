@@ -14,6 +14,7 @@ CORRECTION = re.compile(
     r"(?:以后|今后|往后|从现在起|从今以后).{0,12}(?:都|回复|回答|默认|请|优先)|最终确定|确定采用|就按|只允许|我要求|"
     r"\b(?:correction|instead|supersede|remember|must|never|from now on)\b", re.I)
 EXACT_REPLY = re.compile(r"只(?:需|要)?(?:用|给|回复|输出|返回|说|回答|发)(?:出)?(?:一句|两句|[一二三四五六七八九十\d]+[句行字]|正文|成稿|结果|答案|代码|JSON)"
+                         r"|(?:只|仅)(?:需|要)?(?:回复|返回|输出|回答|说)\s*[：:]?\s*[A-Za-z0-9_-]{1,32}(?=\s|[。.!！]|$)"
                          r"|(?:reply|return|output) (?:only|in (?:one|two) sentences?)\b", re.I)
 CONTINUE = re.compile(r"继续|接着|下一步|按上轮|上次|上轮|之前|刚才|前面|说过|还记得|沿用|就按这个|照旧|"
                       rf"\b(?:continue|earlier|previous|resume|{NEXT_CUE}|proceed)\b", re.I)

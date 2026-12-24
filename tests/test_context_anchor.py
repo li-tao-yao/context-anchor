@@ -1146,7 +1146,7 @@ class ContextAnchorTests(unittest.TestCase):
             self.assertEqual(process_hook(dict(payload, invocationNum=1)), {})
 
 
-    def test_stop_compaction_once_then_sync(self):
+    def test_stop_leaves_checkpoint_unsynced_until_ledger_write(self):
         self._set_user_config({"activation_mode": "eager"})
         payload, ledger, tr = self._session("compact-stop")
         process_hook(payload)
@@ -1155,8 +1155,8 @@ class ContextAnchorTests(unittest.TestCase):
         message = self._assert_valid_injection(process_hook(payload))
         self.assertIn("Post-compaction memory sync", message)
         self.assertFalse(common.load_state(self.data_dir, "compact-stop")["ledger_updated_after_checkpoint"])
-        self.assertEqual(self._stop(payload)["decision"], "continue")
         self.assertEqual(self._stop(payload), {})
+        self.assertFalse(common.load_state(self.data_dir, "compact-stop")["ledger_updated_after_checkpoint"])
         self._post(payload, ledger)
         self.assertTrue(common.load_state(self.data_dir, "compact-stop")["ledger_updated_after_checkpoint"])
         self.assertEqual(self._stop(payload), {})
@@ -1165,10 +1165,10 @@ class ContextAnchorTests(unittest.TestCase):
 
     def test_stop_periodic_activity_and_edit_thresholds(self):
         self._set_user_config({"activation_mode": "eager"})
-        for label, turns, edits, calls, template, expect in (
-            ("quiet", 4, 0, 1, False, False), ("tools", 4, 0, 2, False, True),
-            ("early", 3, 1, 1, False, False), ("periodic", 4, 1, 0, False, True),
-            ("two-edits", 1, 2, 0, False, True), ("blank-one", 1, 1, 0, True, True),
+        for label, turns, edits, calls, template in (
+            ("quiet", 4, 0, 1, False), ("tools", 4, 0, 2, False),
+            ("early", 3, 1, 1, False), ("periodic", 4, 1, 0, False),
+            ("two-edits", 1, 2, 0, False), ("blank-one", 1, 1, 0, True),
         ):
             with self.subTest(label=label):
                 body = DEFAULT_LEDGER_TEMPLATE if template else "# Ledger\nBaseline v4"
@@ -1180,8 +1180,11 @@ class ContextAnchorTests(unittest.TestCase):
                 write_transcript(tr, steps)
                 for n in range(edits):
                     self._post(payload, self.workspace / f"module{n}.py")
-                self.assertEqual(self._stop(payload, terminationReason="model_stop").get("decision") == "continue", expect)
+                self.assertEqual(self._stop(payload, terminationReason="model_stop"), {})
                 self.assertEqual(self._stop(payload), {})
+                state = common.load_state(self.data_dir, label)
+                self.assertEqual(state.get("workspace_edits_since_ledger_update", 0), edits)
+                self.assertNotIn("last_stop_review_turn", state)
 
     def test_stop_guards_fail_open(self):
         payload, ledger, tr = self._session("guard", body=DEFAULT_LEDGER_TEMPLATE)
@@ -1208,7 +1211,7 @@ class ContextAnchorTests(unittest.TestCase):
         ledger.unlink()
         self.assertEqual(self._stop(payload), {})
 
-    def test_stop_read_only_branch_and_concurrent_single_shot(self):
+    def test_stop_stays_silent_on_branch_and_concurrent_callbacks(self):
         self._set_user_config({"activation_mode": "eager"})
         payload, _, tr = self._session("stop-fork")
         write_transcript(tr, build_linear_steps(1, start_step=25, checkpoints_at=[1]))
@@ -1217,7 +1220,7 @@ class ContextAnchorTests(unittest.TestCase):
         self._post(payload, self.workspace / "module.py")
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(lambda _: self._stop(payload), range(2)))
-        self.assertCountEqual([r.get("decision") for r in results], ["continue", None])
+        self.assertEqual(results, [{}, {}])
 
     def test_post_tool_target_aliases_and_exclusions(self):
         payload, ledger, _ = self._session("post-paths", body=DEFAULT_LEDGER_TEMPLATE)
@@ -1421,7 +1424,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(run("post_tool_use", p), {})
         self.assertEqual(common.load_state(self.data_dir, "编码")["workspace_edits_since_ledger_update"], 1)
         p.update(fullyIdle=True, terminationReason="NO_TOOL_CALL")
-        self.assertEqual(run("stop_hook", p)["decision"], "continue")
+        self.assertEqual(run("stop_hook", p), {})
         self.assertEqual(run("stop_hook", p), {})
 
     def test_long_pure_chat_recovers_corrections_once_without_copying_history_to_cards(self):
@@ -1443,7 +1446,6 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(process_hook(dict(p, invocationNum=1)), {})
         self.assertNotIn("图例", ledger.read_text("utf8"))
         self.assertEqual(self._cli("status", "--workspace", self.workspace)["workspace_l2_count"], 0)
-        self.assertEqual(self._stop(p)["decision"], "continue")
         self.assertEqual(self._stop(p), {})
 
     def test_long_request_recovers_middle_correction_from_matching_full_step(self):
@@ -1471,12 +1473,11 @@ class ContextAnchorTests(unittest.TestCase):
         write_transcript(full, [entry(22, left + middle + right), current])
         self.assertNotIn(middle, common.parse_transcript(tr)["requests"][0][1])
 
-    def test_empty_text_only_turn_four_and_correction_review(self):
+    def test_stop_silent_on_fourth_text_turn_and_correction(self):
         self._set_user_config({"activation_mode": "eager"})
         for name, count, prompt in [("plain", 4, "还有哪些细节"), ("correction", 2, "改为橙色")]:
             p, _, _ = self._session(name, turns=count, prompt=prompt)
             process_hook(p)
-            self.assertEqual(self._stop(p)["decision"], "continue")
             self.assertEqual(self._stop(p), {})
 
     def test_read_only_or_strict_answer_does_not_trigger_an_extra_reply(self):
@@ -1489,7 +1490,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertEqual(self._stop(q), {})
         r, _, _ = self._session("normal-correction", turns=4, prompt="参数必须大于零，更新后续计划。")
         process_hook(r)
-        self.assertEqual(self._stop(r)["decision"], "continue")
+        self.assertEqual(self._stop(r), {})
 
     def test_explicit_preference_updates_same_card_and_recalls_body_in_new_chat(self):
         for index, value in enumerate(["冰蓝", "橙红"]):
@@ -1856,7 +1857,7 @@ class ContextAnchorTests(unittest.TestCase):
                     self.assertEqual(info["current_turn_has_ledger_write"], bool(count and with_receipt))
                     self.assertEqual(common.parse_transcript(tr)["ledger_write_count"], int(with_receipt))
 
-    def test_unsuccessful_or_misplaced_write_keeps_stop_and_external_edit(self):
+    def test_unsuccessful_or_misplaced_write_preserves_external_edit(self):
         for label, receipt in (
             ("denied", {"status": "ERROR", "error": "tool call denied by pre-tool hook"}),
             ("failed", {"status": "FAILED"}), ("running", {"status": "RUNNING"}),
@@ -1876,7 +1877,6 @@ class ContextAnchorTests(unittest.TestCase):
                 if receipt:
                     steps.append({"step_index": 3, "type": "GENERIC", **receipt})
                 write_transcript(tr, steps)
-                self.assertEqual(self._stop(p).get("decision"), "continue")
                 self.assertEqual(self._stop(p), {})
                 atomic_write_text(ledger, "Manual revision")
                 message = self._assert_valid_injection(process_hook(dict(p, invocationNum=1)))
@@ -1904,11 +1904,10 @@ class ContextAnchorTests(unittest.TestCase):
                         {"name": "write_file", "args": {"Path": str(path)}}]},
                     {"type": "GENERIC", "step_index": 2, "status": "DONE"}])
                 atomic_write_text(project, "Revision")
+                self.assertEqual(self._stop(p), {})
                 if label == "inactive":
-                    self.assertEqual(self._stop(p).get("decision"), "continue")
                     self.assertIn("changed", self._assert_valid_injection(process_hook(dict(p, invocationNum=1))))
                 else:
-                    self.assertEqual(self._stop(p), {})
                     self.assertEqual(process_hook(dict(p, invocationNum=1)), {})
 
     def test_successful_receipt_only_suppresses_its_own_revision(self):
@@ -1965,7 +1964,7 @@ class ContextAnchorTests(unittest.TestCase):
         self.assertIn("initialized", self._assert_valid_injection(process_hook(payload)))
         self.assertTrue(ledger.is_file())
         self._post(payload, self.workspace / "client.py")
-        self.assertEqual(self._stop(payload)["decision"], "continue")
+        self.assertEqual(self._stop(payload), {})
         self.assertEqual(config.read_text(encoding="utf-8"), '{"auto_start":')
 
     def test_corrupt_registry_entry_preserves_valid_parent_lookup(self):
@@ -2029,7 +2028,7 @@ class ContextAnchorTests(unittest.TestCase):
                         proc = subprocess.run([sys.executable, "-B", script, *flags], cwd=dest, check=True,
                                               input=json.dumps(payload).encode(), capture_output=True)
                         self.assertEqual(json.loads(proc.stdout)["decision"], "deny")
-        for filename in ("common.py", "recall.py", "pre_invocation.py", "post_tool_use.py", "stop_hook.py", "ledger_tool.py"):
+        for filename in ("common.py", "recall.py", "pre_invocation.py", "post_tool_use.py", "stop_hook.py", "ledger_sync.py", "ledger_tool.py"):
             self.assertEqual((dest / "scripts" / filename).read_bytes(), (SCRIPTS_DIR / filename).read_bytes())
 
     def test_powershell_installer_refresh(self):
@@ -2267,7 +2266,7 @@ class ContextAnchorTests(unittest.TestCase):
                     self.assertEqual(self._guard_decision(payload, ledger, text), "allow")
                 text = json.dumps(text)
         payload, _, _ = self._session("ordinary-stop", prompt="更正：修改标题", body="Baseline")
-        self.assertEqual(self._stop(payload)["decision"], "continue")
+        self.assertEqual(self._stop(payload), {})
         self.assertIn("ordinary log", recall.prior_requests({"requests": [(0, "ordinary log")]}, "继续", True))
 
     def test_policy_code_spans_preserve_credential_and_indentation_checks(self):
@@ -2365,7 +2364,7 @@ class ContextAnchorTests(unittest.TestCase):
         self._assert_memory_policy("auth-safe", ", ".join(allowed), False)
         self._assert_memory_policy("auth-blocked", "Bearer sample-only", True)
 
-    def test_mixed_id_receipts_preserve_stop_and_external_changes(self):
+    def test_mixed_id_receipts_preserve_external_changes(self):
         for swapped in (True, False):
             with self.subTest(swapped=swapped):
                 p, ledger, tr = self._session(f"mixed-id-{swapped}", body="Baseline")
@@ -2384,7 +2383,6 @@ class ContextAnchorTests(unittest.TestCase):
                     self.assertEqual(info["ledger_write_count"], int(not swapped))
                     self.assertEqual(info["current_turn_has_ledger_write"], not swapped)
                 with self.subTest(check="stop"):
-                    self.assertEqual(self._stop(p).get("decision"), "continue" if swapped else None)
                     self.assertEqual(self._stop(p), {})
                 atomic_write_text(ledger, "Manual revision" if swapped else "Model revision")
                 result = process_hook(dict(p, invocationNum=1))
@@ -2527,7 +2525,6 @@ class ContextAnchorTests(unittest.TestCase):
                     self.assertEqual(info["ledger_write_count"], int(success))
                     self.assertEqual(info["current_turn_has_ledger_write"], success)
                 with self.subTest(check="stop"):
-                    self.assertEqual(self._stop(p).get("decision"), None if success else "continue")
                     self.assertEqual(self._stop(p), {})
                 atomic_write_text(ledger, "Self revision" if success else "Manual revision")
                 result = process_hook(dict(p, invocationNum=1))
@@ -2634,7 +2631,7 @@ class ContextAnchorTests(unittest.TestCase):
                 steps = build_linear_steps(1) + [plan]
                 write_transcript(tr, steps)
                 self.assertEqual(common.parse_transcript(tr, ledger)["ledger_write_count"], 0)
-                self.assertEqual(self._stop(p).get("decision"), "continue")
+                self.assertEqual(self._stop(p), {})
                 atomic_write_text(ledger, "manual edit")
                 msg = self._assert_valid_injection(process_hook(dict(p, invocationNum=1)))
                 self.assertIn("manual edit", msg)
@@ -2651,7 +2648,7 @@ class ContextAnchorTests(unittest.TestCase):
                        {"toolResult": {"error": "denied"}}, {"success": False}, {"isError": True}):
             self._post(p, ledger, **fields)
         self.assertNotIn("last_self_write_turn", common.load_state(self.data_dir, "failed-post"))
-        self.assertEqual(self._stop(p).get("decision"), "continue")
+        self.assertEqual(self._stop(p), {})
 
     def test_cross_chat_requires_resume_intent_and_matching_topic(self):
         self._set_user_config({"activation_mode": "eager"})

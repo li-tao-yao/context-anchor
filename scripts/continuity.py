@@ -243,7 +243,8 @@ def _inside(ctx, candidate):
         if (not rel.suffix or not _safe(rel.as_posix())
                 or any(p.startswith(".") or p.lower() in {"scratch", "node_modules", "__pycache__", "memories"}
                        or ":" in p for p in rel.parts)
-                or RESTRICTED_PATH.search(str(rel)) or candidate.name.lower() == "memory_ledger.md"):
+                or RESTRICTED_PATH.search(str(rel)) or candidate.name.lower() == "memory_ledger.md"
+                or re.search(r"\.(?:pem|key|p12|pfx)$|(?:auth|credentials)\.json$", rel.name, re.I)):
             return None
         if (candidate.resolve() != candidate or not candidate.is_file()
                 or candidate.is_relative_to(ctx.data_dir.resolve()) or restricted_workspace(str(candidate.parent))):
@@ -690,11 +691,13 @@ def record_file(ctx, candidate, *, delivered=False):
 
 
 def record_delivery(ctx, prompt):
+    """Return checked response paths separately from project version selection."""
     if not tracking(ctx) or not prompt or sha256_text(prompt) != ctx.state.get("live_prompt_hash"):
-        return
+        return []
     response = ctx.transcript.get("delivery", "")
     if not response or has_private_content(response):
-        return
+        return []
+    linked = []
     roots = _roots(ctx)
     for match in list(_LINK.finditer(response))[:6]:
         text = unquote(match[1] or match[2])
@@ -717,3 +720,9 @@ def record_delivery(ctx, prompt):
             except (OSError, ValueError, RuntimeError):
                 continue
         record_file(ctx, path, delivered=True)
+        try:
+            if _inside(ctx, path):
+                linked.append(path)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return linked

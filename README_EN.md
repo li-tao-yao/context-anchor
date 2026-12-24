@@ -2,12 +2,12 @@
 
 # Context Anchor
 
-**Zero-Dependency Local Working Memory & Cross-Chat Project Continuity for Google Antigravity (v0.9.0)**<br/>
+**Zero-Dependency Local Working Memory & Cross-Chat Project Continuity for Google Antigravity (v0.9.1)**<br/>
 *Keep user-selected baselines, latest drafts, hard constraints, preferences, and next steps intact across chats and compaction.*
 
 [简体中文](README.md) · **English** · [Skill Guide](skills/context-anchor/SKILL.md) · [Memory Protocol](rules/AGENTS.md)
 
-`v0.9.0` · `Python 3.9+` · `Zero Dependencies` · `MIT License`
+`v0.9.1` · `Python 3.9+` · `Zero Dependencies` · `MIT License`
 
 </div>
 
@@ -22,13 +22,19 @@ Long-running research manuscripts, presentations, and engineering tasks that spa
 3. **Compaction amnesia**: After context compaction (`CHECKPOINT`), concrete progress and hard red lines collapse into vague summaries.
 4. **Repeated preferences**: Repeating output language, conciseness, or formatting rules every chat wastes time.
 
-**Context Anchor v0.9.0** uses **pure Python standard library + local JSON/Markdown + native Antigravity lifecycle hooks (`PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`)** to maintain verifiable local continuity without cluttering your Git repositories.
+**Context Anchor v0.9.1** uses **pure Python standard library + local JSON/Markdown + native Antigravity lifecycle hooks (`PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`)** to maintain verifiable local continuity without cluttering your Git repositories.
 
 ---
 
 ## Version 0.9 defaults
 
-The default adaptive mode skips blank ledgers for casual chats and stops periodic replay of unchanged content. Multi-step work, corrections, edits and post-checkpoint continuation can start a ledger. Project snapshots and workspace preferences work independently. Hooks still keep local callback bookkeeping. Use "activation_mode": "eager" for first-turn creation and periodic reminders. Setting "auto_start": false only turns off automatic ledger creation. Set "project_continuity": false to disable project tracking separately.
+The default adaptive mode skips blank ledgers for casual chats and stops periodic replay of unchanged content. Multi-step work, corrections, edits and post-checkpoint continuation can start a ledger. Project snapshots and workspace preferences work independently. Hooks still keep local callback bookkeeping. Use "activation_mode": "eager" for first-turn creation and periodic reminders before invocation. Setting "auto_start": false only turns off automatic ledger creation. Set "project_continuity": false to disable project tracking separately.
+
+At the end of an eligible turn, `Stop` updates the ledger locally and returns `{}`. It never requests another reply or calls an extra model. Section 6 retains up to six recent tool writes, checked file references from replies and pointers to confirmed progress cards. A file reference does not establish approval or a successful test. Current cards remain authoritative for corrections and revocations.
+
+Keep manual notes outside the `context-anchor: receipts` block. Shared project ledgers use a writer lock. Conflicts, altered blocks, busy locks, size limits and memory restrictions suppress automatic updates. After complex decisions, corrections, multiple edits or compaction, one reminder may accompany the very next related user request. It asks for missing reasoning only when supported by evidence. The plugin does not retain an extra copy of the reply.
+
+The legacy `enable_stop_review` option defaults to `true`. Setting it to `false` turns off end-of-turn tracking, ledger updates and follow-up reminders. `PostToolUse` still tracks successful tool writes.
 
 For example, say “帮我接着做课堂汇报，就用讲义_v9.pptx 那版当底稿，配色墨绿，下一步先核对第七页。” Then use “继续上次的课堂汇报” in a new conversation in the same folder set. Ambiguous references require confirmation. These are local parsing rules. Use the explicit forms below for complex instructions.
 
@@ -76,7 +82,9 @@ flowchart LR
     V & W & L1 & L2 --> A["Antigravity Agent"]
     A -->|"write_file / edit_file"| PT["PostToolUse Hook<br/>Version Capture + Anti-Echo Hash"]
     PT --> V
-    A -->|"End of Untracked Active Turn"| ST["Stop Hook<br/>Single Anti-Loop Reminder"]
+    A -->|"End of turn"| ST["Stop Hook<br/>Check delivered files silently"]
+    ST -->|"Verified deliveries"| V
+    ST -->|"Recent files and progress card references"| L1
 ```
 
 ### Key Engineering Properties

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import continuity
+import ledger_sync
 import json
 import os
 import re
@@ -201,7 +202,14 @@ def process(ctx: HookContext):
                 return {}
             state["workspace_edits_since_ledger_update"] = state.get("workspace_edits_since_ledger_update", 0) + 1
             state["last_workspace_edit_turn"] = ctx.turn
-            continuity.record_file(ctx, candidate)
+            segments = _extract_write_segments(call.get("args", call.get("arguments", {})))
+            if any(has_private_content(text) for text in segments):
+                # A final-answer link must not reintroduce the filtered location.
+                state["private_edit_turn"] = ctx.turn
+                state.pop("receipt_edits", None)
+            elif state.get("private_edit_turn") != ctx.turn:
+                continuity.record_file(ctx, candidate)
+                ledger_sync.record_edit(ctx, candidate)
             break
         return {}
     state.update(last_ledger_update_turn=ctx.turn, workspace_edits_since_ledger_update=0,

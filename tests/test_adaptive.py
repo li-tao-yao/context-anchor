@@ -78,15 +78,17 @@ class AdaptiveTests(unittest.TestCase):
         self.assertTrue(self.ledger("a").exists())
         self.assertEqual(self.host.invoke(invocationNum=3), "")
 
-    def test_no_stop_reminder_for_previously_reviewed_edits(self):
+    def test_stop_keeps_edit_counts_without_requesting_another_reply(self):
         self.turn("a", "分阶段实现校验")
         self.host.written("first.py")
         self.host.written("second.py")
-        self.assertEqual(self.host.stop().get("decision"), "continue")
+        self.assertEqual(self.host.stop(), {})
+        self.assertEqual(load_state(self.data, "a")["workspace_edits_since_ledger_update"], 2)
         self.turn("a", "现在解释一下")
         self.assertEqual(self.host.stop(), {})
         self.host.written("third.py")
-        self.assertEqual(self.host.stop().get("decision"), "continue")
+        self.assertEqual(self.host.stop(), {})
+        self.assertEqual(load_state(self.data, "a")["workspace_edits_since_ledger_update"], 3)
 
     def test_empty_existing_template_is_quiet_at_checkpoint(self):
         from common import DEFAULT_LEDGER_TEMPLATE

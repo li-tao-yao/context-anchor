@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import re
 import continuity
-from datetime import datetime, timezone
+import ledger_sync
 from pathlib import Path
 
 from recall import (CONTINUE, CORRECTION, EXACT_REPLY, NO_RESUME, SHORT_RESUME, bounded_message, card_evidence,
-                    preference_hint, previous_ledger, prior_requests, read_engramory, related_cards,
+                    memory_requests, preference_hint, previous_ledger, prior_requests, read_engramory, related_cards,
                     remember_preference, unconfirmed_preference, workspace_brief)
 
 from common import (
@@ -17,7 +17,7 @@ from common import (
     copy_ledger_on_fork, current_live_input, excludes_memory, find_fork_parent, handle_event, hook_main, is_paused,
     is_template_only, load_registry, match_l2_memories, measure_ledger_metrics,
     recall_context, render_live_index, resolve_memories_dir, scan_memories_dir,
-    strip_l2_index, touch_workspace, update_registry,
+    strip_l2_index, touch_workspace, register_ledger,
 )
 
 
@@ -50,7 +50,7 @@ def wants_ledger(ctx, prompt, compacted):
             and re.search(r"继续|接着|续接|上次|上回|还记得|回到|之前|昨日|昨天|\bresume\b", prompt, re.I)):
         return False
     correction = (ctx.transcript["input_ready"] and CORRECTION.search(prompt)
-                  and not re.search(r"确认进度|记住|项目[：:]|底稿|[?？]", prompt))
+                  and not re.search(r"确认进度|记住|项目[：:]|底稿|[?？]", prompt) and not memory_requests(prompt))
     return bool(correction or ctx.state.get("workspace_edits_since_ledger_update", 0) >= 2 or
                 (ctx.transcript["input_ready"] and _WORK.search(prompt[:1200])) or
                 (compacted and (ctx.state.get("last_workspace_edit_turn") or
@@ -128,15 +128,11 @@ def process(ctx: HookContext):
     private_core = has_private_content(core)
     template = is_template_only(core)
     paused = is_paused(text)
-    update_registry(ctx.data_dir, {
-        "conversationId": ctx.conversation_id, "workspaceKey": ctx.workspace_key,
-        "artifactDir": str(ctx.session.parent) if ctx.session else "",
-        "ledgerPath": str(ledger) if ledger and not template and not paused else "",
-        "hasLedger": bool(ledger and not template and not paused),
-        "firstStepIndex": info["first_step_index"] or 0, "isForked": ctx.forked,
-        "lastStepIndex": max(info["max_step_index"], int(ctx.payload.get("initialNumSteps") or 0)),
-        "userTurns": ctx.turn, "updatedAt": datetime.now(timezone.utc).isoformat(),
-    }, cfg["registry_max_entries"])
+    register_ledger(ctx, ledger, bool(ledger and not template and not paused))
+    if fresh:
+        ledger_sync.begin(ctx, prompt, ledger, raw, blocked=paused or read_only or private_prompt or private_core)
+    elif "initialized" in triggers:
+        ledger_sync.adopt_template(ctx, ledger, raw)
     if paused:
         state["project_tracking_turn"] = 0
         return {}
@@ -192,9 +188,11 @@ def process(ctx: HookContext):
             else:
                 if not (adaptive and template and moved and "initialized" not in triggers):
                     triggers.append("changed")
+                # A file receipt is not a full semantic review of the checkpoint.
                 if not moved:
-                    state.update(last_ledger_update_turn=ctx.turn, workspace_edits_since_ledger_update=0,
-                                 ledger_updated_after_checkpoint=True)
+                    if state.get("receipt_hash") != digest:
+                        state.update(last_ledger_update_turn=ctx.turn, workspace_edits_since_ledger_update=0,
+                                     ledger_updated_after_checkpoint=True)
                 elif not template:
                     state["last_review_turn"] = ctx.turn
             state.update(last_injected_hash=digest, last_self_write_hash=None, ledger_path=str(ledger),
@@ -326,6 +324,12 @@ def process(ctx: HookContext):
                 excerpt = card_evidence(card)
                 evidence.append(f"- scope={card['scope']} `{card['rel_path']}` | Path: {card['path']} | "
                                 f"Matched: {', '.join(card['matched_keywords'])}\n{excerpt}".rstrip())
+    followup = fresh and ledger_sync.needs_followup(ctx, prompt, raw, no_history)
+    if followup:
+        triggers.append("ledger_followup")
+        destination = "" if ledger else f"如需记录，仅限会话路径 {ctx.session}。"
+        notes.insert(0, destination + "上轮可能有尚未记录的取舍或更正。仅在与当前任务相关且有明确依据时，"
+                     "在正常作答前补充账本中的结论、原因或下一步。勿复制原文、重复文件记录或单独回复记账情况。")
     if not triggers:
         return {}
     if ctx.forked:
@@ -335,7 +339,7 @@ def process(ctx: HookContext):
         else:
             notes.append("Keep /btw exploration read-only unless the user requests edits or promotes the branch.")
     lines = [f"[context-anchor | mode={mode} | triggers={','.join(triggers)} | path={ledger or ''}]"]
-    if adaptive and project and not ledger and not workspace and not session and not external and not saved:
+    if adaptive and project and not ledger and not workspace and not session and not external and not saved and not followup:
         lines = ["[context-anchor | triggers=project_resume]"]
     elif ctx.ws_mem_dir:
         lines.append(f"workspace_memories_dir={ctx.ws_mem_dir} (durable project, feedback, user and reference cards)")

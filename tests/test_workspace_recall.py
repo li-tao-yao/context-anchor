@@ -220,9 +220,7 @@ class WorkspaceRecall(unittest.TestCase):
             self.assertEqual(recall.memory_requests(text), [])
             self.chat(name, text)
             self.assertFalse(common.load_state(self.data, name)["memory_read_only"])
-            review = stop_hook(dict(self.payload, fullyIdle=True, terminationReason="NO_TOOL_CALL"))
-            self.assertEqual(review["decision"], "continue")
-            self.assertIn("memory_ledger.md", review["reason"])
+            self.assertEqual(stop_hook(dict(self.payload, fullyIdle=True, terminationReason="NO_TOOL_CALL")), {})
         self.assertEqual(recall.memory_requests("忘记：本周目标"), [("forget", "本周目标", "")])
         self.assertEqual(recall.memory_requests("确认进度：功能=已核对本周结果｜下一步检查索引"),
                          [("progress", "功能", "已核对本周结果。下一步 检查索引")])

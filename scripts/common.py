@@ -484,7 +484,8 @@ class RetryingTemporaryDirectory(tempfile.TemporaryDirectory):
             super().cleanup()
 
 
-def atomic_write_text(path: Path, text: str) -> None:
+def atomic_write_text(path: Path, text: str, *, expected: bytes | None = None, create_only=False) -> None:
+    """Guard automatic merges against an intervening editor, preserving original newlines."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
@@ -494,10 +495,18 @@ def atomic_write_text(path: Path, text: str) -> None:
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text.replace("\r\n", "\n").replace("\r", "\n"))
+            fh.write(text if expected is not None else text.replace("\r\n", "\n").replace("\r", "\n"))
+        if create_only:
+            # Publish a complete file without replacing a ledger created concurrently.
+            os.link(tmp_path, path)
+            tmp_path.unlink()
+            return
         # Brief Windows sharing violations from the host or a file indexer.
         for attempt in range(5):
             try:
+                if expected is not None and (path.resolve() != path or path.is_symlink()
+                                             or path.stat().st_nlink != 1 or path.read_bytes() != expected):
+                    raise FileExistsError("Ledger changed during automatic update")
                 os.replace(tmp_path, path)
                 break
             except PermissionError as exc:
@@ -1211,7 +1220,7 @@ def _safe_conv_id(conversation_id: str) -> str:
 
 
 @contextmanager
-def file_lock(path: Path):
+def file_lock(path: Path, *, timeout=2):
     """The OS releases this advisory lock even if the hook process terminates."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as stream:
@@ -1220,7 +1229,7 @@ def file_lock(path: Path):
             import msvcrt
         else:
             import fcntl
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + timeout
         while True:
             try:
                 if os.name == "nt":
@@ -1503,6 +1512,19 @@ class HookContext:
         if self.session and self.session.is_file():
             return self.session, "session"
         return None, "inactive"
+
+
+def register_ledger(ctx: HookContext, ledger: Path | None, enabled: bool) -> None:
+    info = ctx.transcript
+    update_registry(ctx.data_dir, {
+        "conversationId": ctx.conversation_id, "workspaceKey": ctx.workspace_key,
+        "artifactDir": str(ctx.session.parent) if ctx.session else "",
+        "ledgerPath": str(ledger) if enabled else "",
+        "hasLedger": enabled,
+        "firstStepIndex": info["first_step_index"] or 0, "isForked": ctx.forked,
+        "lastStepIndex": max(info["max_step_index"], int(ctx.payload.get("initialNumSteps") or 0)),
+        "userTurns": ctx.turn, "updatedAt": datetime.now(timezone.utc).isoformat(),
+    }, ctx.config["registry_max_entries"])
 
 
 def _indexed_turn(state: dict, info: dict, payload: dict, pre: bool, steps: int) -> int:

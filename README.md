@@ -2,12 +2,12 @@
 
 # Context Anchor
 
-**面向 Google Antigravity 的本地零依赖工作记忆与跨对话项目续接插件（v0.9.0）**<br/>
+**面向 Google Antigravity 的本地零依赖工作记忆与跨对话项目续接插件（v0.9.1）**<br/>
 *Zero-dependency local working memory and cross-chat project continuity plugin for Google Antigravity.*
 
 **简体中文** · [English](README_EN.md) · [技能说明](skills/context-anchor/SKILL.md) · [常驻记忆协议](rules/AGENTS.md)
 
-`v0.9.0` · `Python 3.9+` · `零外部依赖` · `MIT License`
+`v0.9.1` · `Python 3.9+` · `零外部依赖` · `MIT License`
 
 </div>
 
@@ -22,7 +22,7 @@
 3. **长对话压缩后失忆**：触发上下文压缩（`CHECKPOINT`）后，关键约束和验证进度被揉成模糊概括，容易重复返工或推翻已定结论。
 4. **偏好需要反复嘱咐**：每次都要重复“中文回复、先给结论、保留原图编号”，而重度依赖手工 CLI 命令的记忆工具日常又很难坚持维护。
 
-**Context Anchor v0.9.0** 基于 **纯 Python 标准库 + 本地 JSON / Markdown + Antigravity 原生生命周期 Hook（`PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop`）**，在不往你的项目仓库塞任何垃圾文件的前提下，自动帮你稳稳接住项目版本、长期偏好与会话进度。
+**Context Anchor v0.9.1** 基于 **纯 Python 标准库 + 本地 JSON / Markdown + Antigravity 原生生命周期 Hook（`PreInvocation` / `PreToolUse` / `PostToolUse` / `Stop`）**，在不往你的项目仓库塞任何垃圾文件的前提下，自动帮你稳稳接住项目版本、长期偏好与会话进度。
 
 ---
 
@@ -39,7 +39,7 @@
 
 ## 日常使用
 
-### 1. 长期项目与多版本续接（v0.9.0 核心能力）
+### 1. 长期项目与多版本续接（v0.9.1 核心能力）
 
 在同一工作区里，用平时说话的方式交代项目名、底稿和要求即可，插件会自动维护 `projects.json` 并核对文件指纹（不超过 16 MiB 用 SHA-256，更大文件仅比较大小和修改时间）：
 
@@ -96,7 +96,9 @@ flowchart LR
     V & W & L1 & L2 --> A["Antigravity Agent"]
     A -->|"write_file / edit_file"| PT["PostToolUse Hook<br/>版本追踪 + 自写去回声"]
     PT --> V
-    A -->|"未自动跟踪的回合收尾"| ST["Stop Hook<br/>单次防漏更提醒 (防死循环)"]
+    A -->|"回合结束"| ST["Stop Hook<br/>静默核对交付文件"]
+    ST -->|"已核实的交付记录"| V
+    ST -->|"近期文件与进度卡引用"| L1
 ```
 
 ### 核心工程亮点
@@ -155,7 +157,14 @@ chmod +x ./scripts/install.sh
 }
 ```
 
-默认使用 `adaptive`。改成 `eager` 可恢复首轮建账和周期提醒。`auto_start: false` 只关闭自动建账，仍允许明确的项目续接和偏好。要关闭项目续接，请另设 `project_continuity: false`。
+默认使用 `adaptive`。改成 `eager` 可恢复首轮建账和调用前的周期提醒。`auto_start: false` 只关闭自动建账，仍允许明确的项目续接和偏好。要关闭项目续接，请另设 `project_continuity: false`。
+
+### 静默补写与下一轮核对
+
+- 正常回合结束时，`Stop` 在本地补写账本，始终返回 `{}`，不要求模型续答，也不调用额外的模型服务。账本第 6 节的自动区域最多保留 6 条近期记录，包括成功的工具写入、已在工作区核实存在的回复文件，以及用户确认进度的工作区卡片引用。文件出现不代表验收、选定底稿或通过测试。
+- 偏好、更正和确认进度以当前有效卡片为准。账本只引用进度卡文件名，避免在撤销后恢复旧值。复杂取舍、未整理的更正、多次编辑或压缩检查点可触发一次核对提示。仅在紧接着的用户请求与任务相关且允许记忆时，`PreInvocation` 才提示模型结合现有证据按需补充。跳过无关请求，不保留待总结的回复副本。
+- 可以按需新建会话账本。已固定的项目账本使用共享锁。用户中途修改、自动区域被手动编辑、目录受限、暂停、只读、分支对话、锁繁忙或空间不足时，跳过自动写入。请把手写内容放在 `context-anchor: receipts` 标记之外。
+- 旧配置项 `enable_stop_review` 默认为 `true`。设为 `false` 会关闭回合结束的交付追踪、补写与后续提示，`PostToolUse` 仍可追踪成功的工具写入。
 
 > 完整默认项见 [`config.default.json`](config.default.json)。
 
@@ -165,7 +174,7 @@ chmod +x ./scripts/install.sh
 
 ```text
 context-anchor/
-├── plugin.json                      # Antigravity 插件清单 (v0.9.0)
+├── plugin.json                      # Antigravity 插件清单 (v0.9.1)
 ├── hooks.json                       # PreInvocation / PreToolUse / PostToolUse / Stop 钩子
 ├── config.default.json              # 默认节奏与分离式预算配置
 ├── rules/AGENTS.md                  # 常驻工作记忆协议
@@ -176,7 +185,8 @@ context-anchor/
 │   ├── pre_invocation.py            # 按需建账、变更检测与压缩恢复
 │   ├── post_tool_use.py             # 写前路径守卫、写后版本追踪与自写哈希记录
 │   ├── recall.py                    # 历史原话回查与 Engramory 只读兼容
-│   ├── stop_hook.py                 # 回合结束单次防漏更提醒
+│   ├── stop_hook.py                 # 回合结束时静默处理交付与账本
+│   ├── ledger_sync.py               # 有界文件记录、进度卡引用与下一轮核对
 │   ├── ledger_tool.py               # 账本/卡片管理、promote、check 与 pin/unpin CLI
 │   ├── install.ps1 / install.sh     # 跨平台安全安装与卸载脚本
 └── tests/
@@ -184,6 +194,7 @@ context-anchor/
     ├── test_adaptive.py             # 口语选择、按需启动与重复回调
     ├── test_codex_lite.py           # 可选 Codex 适配器
     ├── test_context_anchor.py       # 核心账本、Hook 与压缩重锚回归测试
+    ├── test_ledger_sync.py          # 静默补写、并发、去重与手动修改保护
     ├── test_continuity.py           # 自然中文项目续接、指纹核对与幽灵项合并测试
     ├── test_workspace_recall.py     # 长期偏好、撤销、多目录隔离与进度卡测试
     ├── test_desktop_callbacks.py    # Antigravity 桌面端转录回调与去重测试
@@ -207,6 +218,7 @@ agy plugin validate --strict .
 
 ## 版本记录
 
+- **v0.9.1**：Stop 钩子改为本地静默补写第 6 节受管交付记录并恒定返回 `{}`，彻底消除 Antigravity 桌面端把正式回复折叠进 `Worked for ... >` 的问题；新增 `ledger_sync.py`（SHA-256 校验和保护、共享锁与下一轮相关请求单次可选提示），补强敏感编辑隔离与私密文件后缀过滤。
 - **v0.9.0**：增加中文直接提问、字段更正与撤销，缩短项目续接消息，修复重复快照与试用意见误记。旧外部索引改为显式启用。
 - **v0.8.0**：按需启动账本，支持口语指定项目和底稿，减少重复注入。新增可选的 Codex 只读适配器。
 - **v0.7.0**：新增跨对话项目续接（`projects.json`）、用户指定底稿与最近实验版分离、文件 SHA-256 指纹校验、自然中文引号/不等式/寒暄兼容、自动推断项与正式项目无缝合并，并开放科研目录。

@@ -54,7 +54,7 @@ files = (
     "plugin.json", "hooks.json", "config.default.json", "LICENSE", "README.md", "README_EN.md",
     "assets/logo.svg", "rules/AGENTS.md", "skills/context-anchor/SKILL.md",
     "scripts/common.py", "scripts/recall.py", "scripts/continuity.py", "scripts/pre_invocation.py",
-    "scripts/post_tool_use.py", "scripts/stop_hook.py", "scripts/ledger_tool.py",
+    "scripts/post_tool_use.py", "scripts/stop_hook.py", "scripts/ledger_sync.py", "scripts/ledger_tool.py",
     "scripts/install.ps1", "scripts/install.sh",
 )
 

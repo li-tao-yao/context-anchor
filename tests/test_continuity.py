@@ -342,6 +342,27 @@ class Continuity(unittest.TestCase):
         self.assertNotIn("模拟_v1.mp4", self.project_store().read_text("utf8"))
         self.assertNotIn("本轮导出", self.project_store().read_text("utf8"))
 
+    def test_silent_stop_records_final_link_once_and_honors_legacy_switch(self):
+        self.turn("link", "项目：课程讲义。目标：核对插图。", compact=True)
+        self.written("notes.txt")
+        self.written("index.txt")
+        export = self.work / "讲义_v3.pdf"
+        export.write_bytes(b"sample")
+        response = dict(step_index=2, type="PLANNER_RESPONSE", status="DONE",
+                        content=f"已完成[讲义]({export.as_uri()})")
+        with Path(self.payload["transcriptPath"]).open("a", encoding="utf8") as log:
+            log.write(json.dumps(response) + "\n")
+        config = self.data / "config.json"
+        common.atomic_write_json(config, {"enable_stop_review": False})
+        self.assertEqual(self.stop(), {})
+        self.assertNotIn(export.name, self.project_store().read_text("utf8"))
+        common.atomic_write_json(config, {"enable_stop_review": True})
+        self.assertEqual(self.stop(), {})
+        self.assertEqual(self.stop(), {})
+        project, = json.loads(self.project_store().read_bytes())["projects"].values()
+        self.assertEqual([v["file"] for v in project["versions"]], [export.name])
+        self.assertIn(export.name, self.turn("resume", "继续课程讲义"))
+
     def test_resume_without_guessing_and_after_workspace_changes(self):
         self.series(9)
         self.assertNotIn("轨道讲义", self.turn("negative", "不要继续上次的轨道讲义"))
